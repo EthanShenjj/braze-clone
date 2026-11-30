@@ -1,4 +1,5 @@
 import { validateTraditional, validateInAppAction, type TraditionalConfig } from "./in-app-traditional.ts";
+import { inAppSurveyIssues, type InAppSurvey } from "./in-app-survey.ts";
 export type BlockKind = "Title" | "Paragraph" | "Button" | "Image" | "Link" | "Spacer" | "Custom Code" | "Phone Capture" | "Email Capture" | "Radio Button" | "Short Text" | "Dropdown" | "Checkbox" | "Checkbox Group";
 
 export type ExtraBlock = { id: string; kind: BlockKind; text: string; src?: string; mapTo?: string; style?: { color?: string; fontSize?: number; align?: "left" | "center" | "right" } };
@@ -79,7 +80,8 @@ export type InAppVariant = {
   accessibilityLanguageLiquid?: string;
   global: InAppGlobalStyle;
   keyValuePairs?: { id: string; key: string; value: string }[];
-  editorMode?: "drag-and-drop" | "traditional";
+  editorMode?: "drag-and-drop" | "traditional" | "survey";
+  survey?: InAppSurvey;
   traditional?: TraditionalConfig;
   customCode?: boolean;
   customHtml?: string;
@@ -181,6 +183,10 @@ export function validateInAppVariant(value: unknown): string[] {
     }
   }
   issues.push(...validateTraditional(variant));
+  if (variant.editorMode === "survey") {
+    issues.push(...inAppSurveyIssues(variant.survey));
+    if (variant.sendTo === "Roku Devices") issues.push("Simple surveys require mobile apps or web browsers.");
+  }
   const pairs = variant.keyValuePairs ?? [];
   if (!Array.isArray(pairs) || pairs.length > 100) issues.push("A message can contain at most 100 key-value pairs.");
   else {

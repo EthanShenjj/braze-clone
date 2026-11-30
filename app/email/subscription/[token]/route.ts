@@ -5,6 +5,7 @@ export const runtime = "nodejs";
 async function handle(request: Request, token: string, submit: boolean) {
   const record = getResource(token);
   if (!record || record.type !== "email-subscription-token" || Number(record.data.expiresAt) < Date.now()) return new Response("Subscription link is invalid or expired.", { status: 404 });
+  if (record.data.previewOnly === true) return new Response("Subscription preview for a test email.", { headers: { "Cache-Control": "no-store" } });
   const user = getUser(String(record.data.userId)); if (!user) return new Response("User not found.", { status: 404 });
   const optIn = record.data.action === "optIn";
   if (!submit) return new Response(`<html><body><h1>${optIn ? "Subscribe to emails" : "Unsubscribe from emails"}</h1><form method="post"><button type="submit">${optIn ? "Confirm subscription" : "Confirm unsubscribe"}</button></form></body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });

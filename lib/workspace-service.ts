@@ -1,10 +1,18 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { applyProfileRows, approvalFingerprint, createResource, getCampaign, getResource, getUser, listCampaigns, listCanvases, listResources, trackProfileEvent, updateResource, userFeatureFlags, workspaceAudit, workspaceEventRows, workspaceUsage, workspaceTransaction } from "./braze-store";
-import { evaluateFlag, objectValue, transformPayload, WorkspaceValidationError } from "./workspace-modules";
+import sanitizeHtml from "sanitize-html";
+import { applyProfileRows, approvalFingerprint, createResource, getCampaign, getResource, getUser, listCampaigns, listCanvases, listResources, queryWorkspaceMessageEvents, trackProfileEvent, updateResource, userFeatureFlags, workspaceAudit, workspaceEventRows, workspaceUsage, workspaceTransaction, workspaceLandingLeadByEmail, calendarMessageMetrics, type ResourceRecord } from "./braze-store";
+import { evaluateFlag, objectValue, transformPayload, validateModule, WorkspaceValidationError } from "./workspace-modules";
 import { issueIntegrationKey, listIntegrationKeys, revokeIntegrationKey } from "./integration-auth";
+import { variantsFor } from "./in-app-model";
+import { isCanvasGraph } from "./canvas-model";
+import type { CalendarItem } from "./content-calendar-model";
+import { landingSurveyAnswers, publishedLandingData, type LandingQuestion } from "./landing-page-model";
+
+const resourceScope = (row: ResourceRecord) => String(row.data.workspaceId ?? "local");
 
 export function workspaceSnapshot(module: string, params: URLSearchParams) {
+  const workspaceId = params.get("workspaceId") ?? "local";
   if (module === "delivery-metadata") {
     const blocked = new Set(listResources("event-blocklist").filter(row => row.status === "Blocked").map(row => row.name));
     const events = new Map<string, Record<string, string>>();
@@ -17,17 +25,61 @@ export function workspaceSnapshot(module: string, params: URLSearchParams) {
     return { events: [...events].sort(([a], [b]) => a.localeCompare(b)).map(([name, properties]) => ({ name, properties })), apps: listResources("app-settings").map(row => ({ id: row.id, name: row.name })), campaigns: listCampaigns({ limit: 1000, status: "All" }).data.map(row => ({ id: row.id, name: row.name, status: row.status, channel: row.channel, priority: String(objectValue(row.config?.delivery).iamPriority ?? "Medium") })) };
   }
   if (module === "api-keys") return { data: listIntegrationKeys(), apps: listResources("app-settings") };
-  if (module === "calendar") return { campaigns: listCampaigns({ limit: 1000, status: "All" }).data, canvases: listCanvases() };
+  if (module === "calendar") {
+    const metrics = calendarMessageMetrics();
+    const totals = (id: string) => metrics.get(id) ?? { delivered: 0, failed: 0, conversions: 0 };
+    const campaigns = listCampaigns({ limit: 1000, status: "All", workspaceId }).data;
+    const entries: CalendarItem[] = campaigns.flatMap(({ id, name, channel, status, config, schedule }) => {
+      const delivery = objectValue(config.delivery);
+      if (schedule === "Action-based" || schedule === "API-triggered" || delivery.timing === "now" || typeof delivery.startDate !== "string" || !delivery.startDate) return [];
+      return [{ id, name, channel, status, date: delivery.startDate, time: String(delivery.sendTime ?? ""), timezone: delivery.localTime ? "User local time" : String(delivery.timezone ?? ""), frequency: String(delivery.frequency ?? "One time"), endDate: delivery.endEnabled ? String(delivery.endDate ?? "") || undefined : undefined, weekday: delivery.frequency === "Weekly" ? Number(delivery.weekday ?? 1) : undefined, metrics: totals(id) }];
+    });
+    for (const canvas of listCanvases(workspaceId)) {
+      const { entry } = canvas.wizard;
+      if (entry.type === "scheduled" && entry.timing === "designated" && entry.startDate) entries.push({ id: canvas.id, name: canvas.name, channel: "canvas", status: canvas.status, date: entry.startDate, time: entry.startTime, timezone: entry.localTimeZone ? "User local time" : entry.timeZone, frequency: entry.frequency || "Once", endDate: entry.endEnabled ? entry.endDate : undefined, metrics: totals(canvas.id) });
+    }
+    return { entries };
+  }
+  if (module === "survey-library") {
+    const scoped = (type: string) => listResources(type).filter(row => resourceScope(row) === workspaceId);
+    const pages = new Map(listResources("landing-pages").map(row => [row.id, row]));
+    const responses: ResourceRecord[] = [
+      ...listResources("landing-page-submissions").filter(row => row.data.surveyId && (row.data.workspaceId ?? pages.get(String(row.data.pageId))?.data.workspaceId ?? "local") === workspaceId).map(row => {
+        const page = pages.get(String(row.data.pageId));
+        return { ...row, data: { ...row.data, source: "Landing Page", pageSlug: page && publishedLandingData(page)?.slug } };
+      }),
+      ...scoped("survey-responses").filter(row => row.data.test !== true).map(row => ({ ...row, data: { ...row.data, source: row.data.canvasId ? "Canvas" : "Campaign" } })),
+      ...listResources("nps-responses").filter(row => String(getCampaign(String(row.data.campaignId))?.config.workspaceId ?? "local") === workspaceId).map(row => ({ ...row, data: { ...row.data, source: "Campaign" } })),
+    ];
+    const campaigns = listCampaigns({ limit: 1000, includeArchived: true, workspaceId }).data.filter(campaign => campaign.channel === "iam");
+    const campaignSurveys = campaigns.flatMap(campaign => variantsFor(campaign).filter(v => v.editorMode === "survey" && v.survey).map(variant => ({
+      id: `${campaign.id}:${variant.id}`, name: variant.survey!.title, description: `${campaign.name} / ${variant.name}`, status: campaign.status, updatedAt: campaign.edited,
+      data: { source: "Campaign", ownerId: campaign.id, surveyId: variant.id, responses: responses.filter(row => row.data.campaignId === campaign.id && row.data.surveyId === variant.id).length },
+    })));
+    const canvasSurveys = scoped("canvas").flatMap(canvas => !isCanvasGraph(canvas.data) ? [] : canvas.data.nodes.flatMap(node => {
+      if (node.config?.channel !== "iam") return [];
+      return variantsFor({ config: node.config }).filter(v => v.editorMode === "survey" && v.survey).map(variant => ({
+        id: `${canvas.id}:${node.id}:${variant.id}`, name: variant.survey!.title, description: `${canvas.name} / ${node.label} / ${variant.name}`, status: canvas.status, updatedAt: canvas.updatedAt,
+        data: { source: "Canvas", ownerId: canvas.id, stepId: node.id, surveyId: variant.id, responses: responses.filter(row => row.data.canvasId === canvas.id && row.data.stepId === node.id && row.data.surveyId === variant.id).length },
+      }));
+    }));
+    const landingResponses: Record<string, number> = {};
+    for (const { data } of responses) {
+      if (data.source !== "Landing Page" || typeof data.surveyId !== "string") continue;
+      landingResponses[data.surveyId] = (landingResponses[data.surveyId] ?? 0) + 1;
+    }
+    return { entries: [...campaignSurveys, ...canvasSurveys], responses, landingResponses };
+  }
   if (module === "events") return { data: workspaceEventRows().filter(row => !params.get("user") || String(row.user_id).includes(params.get("user")!)), userEvents: listResources("user-events"), audit: workspaceAudit(500) };
   if (module === "usage") return { usage: workspaceUsage(), plan: "Local workspace", externalBilling: false };
   if (module === "performance") return { usage: workspaceUsage(), userEvents: listResources("user-events"), audit: workspaceAudit(10000), apps: listResources("app-settings") };
   if (module === "approvals") return { settings: listResources("approval-workflow")[0] ?? null, requests: listResources("approval-requests"), campaigns: listCampaigns({ limit: 1000, status: "All" }).data, canvases: listCanvases() };
   if (module === "diagnostics") {
-    const events = workspaceEventRows();
-    return { data: events, issues: events.filter(row => ["failed", "unreachable", "suppressed", "deferred", "frequency_capped"].includes(String(row.event_type))), credentials: { apns: Boolean(process.env.APNS_KEY), fcm: Boolean(process.env.FCM_SERVICE_ACCOUNT), webPush: Boolean(process.env.WEB_PUSH_PRIVATE_KEY), ai: Boolean(process.env.WORKSPACE_AI_ENDPOINT && process.env.WORKSPACE_AI_API_KEY) } };
+    const page = queryWorkspaceMessageEvents(workspaceId, params);
+    return { ...page, issues: page.data.filter(row => ["failed", "unreachable", "suppressed", "deferred", "frequency_capped"].includes(String(row.event_type))), credentials: { apns: Boolean(process.env.APNS_KEY), fcm: Boolean(process.env.FCM_SERVICE_ACCOUNT), webPush: Boolean(process.env.WEB_PUSH_PRIVATE_KEY), ai: Boolean(process.env.WORKSPACE_AI_ENDPOINT && process.env.WORKSPACE_AI_API_KEY) } };
   }
   if (module === "flag-evaluation") {
-    const user = getUser(params.get("userId") ?? ""); if (!user) throw new WorkspaceValidationError("Select an existing user.");
+    const user = getUser(params.get("userId") ?? ""); if (!user || String(user.attributes.workspaceId ?? user.attributes.workspace_id ?? "local") !== workspaceId) throw new WorkspaceValidationError("Select an existing user from this workspace.");
     return { data: userFeatureFlags(user.id) };
   }
   throw new WorkspaceValidationError("Unknown workspace view.");
@@ -85,12 +137,17 @@ export async function workspaceAction(module: string, input: Record<string, unkn
     updateResource(record.id, { data: { ...record.data, lastRun: new Date().toISOString() } }, record.updatedAt);
     return applied;
   }
-  if (module === "landing-pages" && action === "publish") {
+  if (module === "landing-pages" && action === "preview") return { html: landingPageHtml(String(input.html ?? "")) };
+  if (module === "landing-pages" && action === "publish") return workspaceTransaction(() => {
     const record = requireResource(input.id, module);
-    if (!String(record.data.html ?? "").trim()) throw new WorkspaceValidationError("Add page content before publishing.");
-    if (record.data.surveyId) { const survey = requireResource(record.data.surveyId, "surveys"); if (survey.status !== "Active") throw new WorkspaceValidationError("The selected survey must be active."); }
-    return updateResource(record.id, { status: "Published", data: { ...record.data, publishedAt: new Date().toISOString(), published: { ...record.data } } }, String(input.expectedUpdatedAt ?? ""));
-  }
+    if (input.workspaceId !== undefined && resourceScope(record) !== input.workspaceId) throw new WorkspaceValidationError("Landing page not found in this workspace.");
+    if (!landingPageHtml(String(record.data.html ?? "")).trim()) throw new WorkspaceValidationError("Add page content before publishing.");
+    const survey = record.data.surveyId ? requireResource(record.data.surveyId, "surveys") : null;
+    if (survey && (survey.status !== "Active" || resourceScope(survey) !== resourceScope(record))) throw new WorkspaceValidationError("Choose an active survey from this workspace.");
+    if (survey) validateModule("surveys", survey);
+    const draft = Object.fromEntries(Object.entries(record.data).filter(([key]) => !["published", "publishedAt"].includes(key)));
+    return updateResource(record.id, { status: "Published", data: { ...record.data, publishedAt: new Date().toISOString(), published: { ...draft, publicationId: randomUUID(), surveySnapshot: survey } } }, String(input.expectedUpdatedAt ?? ""));
+  });
   if (["currents", "data-sharing"].includes(module) && action === "export") {
     const record = requireResource(input.id, module);
     const datasets = Array.isArray(record.data.datasets) ? record.data.datasets as string[] : ["message_events"];
@@ -131,30 +188,55 @@ export async function workspaceAction(module: string, input: Record<string, unkn
 
 function requireResource(id: unknown, type: string) { const resource = getResource(String(id ?? "")); if (!resource || resource.type !== type) throw new WorkspaceValidationError("Resource not found."); return resource; }
 
-export function getPublishedPage(slug: string) {
-  const row = listResources("landing-pages").find(p => p.data.slug === slug && p.status === "Published");
-  if (!row) return null;
-  const data = objectValue(row.data.published);
-  return { ...row, data, survey: data.surveyId ? getResource(String(data.surveyId)) : null };
+export function landingPageHtml(html: string) {
+  return sanitizeHtml(html, {
+    allowedTags: [...sanitizeHtml.defaults.allowedTags, "img"],
+    allowedAttributes: { ...sanitizeHtml.defaults.allowedAttributes, "*": ["style"], img: ["src", "alt", "width", "height"] },
+    allowedSchemes: ["http", "https", "mailto"],
+    allowedStyles: { "*": { color: [/^#[a-f0-9]{3,8}$/i, /^[a-z]+$/i], "background-color": [/^#[a-f0-9]{3,8}$/i, /^[a-z]+$/i], "text-align": [/^(left|right|center)$/], "font-size": [/^\d+(?:px|em|rem|%)$/], "max-width": [/^\d+(?:px|%)$/] } },
+  });
 }
+
+export function getPublishedPage(slug: string) {
+  const row = listResources("landing-pages").find(page => publishedLandingData(page)?.slug === slug);
+  if (!row) return null;
+  const data = publishedLandingData(row)!;
+  const survey = Object.hasOwn(data, "surveySnapshot")
+    ? data.surveySnapshot as ResourceRecord | null
+    : data.surveyId ? getResource(String(data.surveyId)) : null;
+  return { ...row, workspaceId: resourceScope(row), data, survey: survey?.type === "surveys" && resourceScope(survey) === resourceScope(row) ? survey : null };
+}
+
 export function submitLandingPage(slug: string, input: Record<string, unknown>) {
-  const page = getPublishedPage(slug); if (!page) throw new WorkspaceValidationError("Published page not found.");
-  const email = String(input.email ?? "").trim().toLowerCase();
-  if (page.data.collectEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new WorkspaceValidationError("Enter a valid email address.");
-  const answers = objectValue(input.answers);
-  const questions = (page.survey?.data.questions ?? []) as Array<{ id: string; label: string; type: string; required?: boolean; options?: string[] }>;
-  for (const q of questions) {
-    const value = answers[q.id];
-    if (q.required && (value == null || value === "" || Array.isArray(value) && !value.length)) throw new WorkspaceValidationError(`${q.label} is required.`);
-    if (value == null || value === "") continue;
-    if (q.type === "rating" && (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 5)) throw new WorkspaceValidationError("Select a rating from 1 to 5.");
-    if (q.type === "single_choice" && !q.options?.includes(String(value))) throw new WorkspaceValidationError("Select a valid option.");
-    if (q.type === "multiple_choice" && (!Array.isArray(value) || value.some(v => !q.options?.includes(String(v))))) throw new WorkspaceValidationError("Select valid options.");
-    if (q.type === "text" && (typeof value !== "string" || value.length > 5000)) throw new WorkspaceValidationError("Answer must contain at most 5,000 characters.");
-  }
-  // Public submissions cannot mutate an existing identified profile without a signed link.
-  const userId = `lead_${randomUUID()}`;
-  if (email) applyProfileRows([{ external_id: userId, email, email_subscription_status: input.consent === true ? "opted_in" : "unsubscribed", attributes: { source_landing_page: page.id, ...Object.fromEntries(questions.map(q => [`survey_${q.id}`, answers[q.id] ?? null])) } }]);
-  createResource({ type: "landing-page-submissions", name: page.name, status: "Received", data: { pageId: page.id, surveyId: page.survey?.id, userId: email ? userId : null, answers: Object.fromEntries(questions.map(q => [q.id, answers[q.id] ?? null])) } });
-  return { success: true, message: String(page.data.successMessage || page.survey?.data.successMessage || "Thank you.") };
+  return workspaceTransaction(() => {
+    const page = getPublishedPage(slug);
+    if (!page) throw new WorkspaceValidationError("Published page not found.");
+    if (input.publicationId !== undefined && input.publicationId !== page.data.publicationId) throw new WorkspaceValidationError("This page was updated. Reload it and submit the current form.");
+    const email = page.data.collectEmail ? String(input.email ?? "").trim().toLowerCase() : "";
+    if (page.data.collectEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new WorkspaceValidationError("Enter a valid email address.");
+    const questions = (page.survey?.data.questions ?? []) as LandingQuestion[];
+    if (!email && !questions.length) throw new WorkspaceValidationError("This page has no form to submit.");
+    const answers = landingSurveyAnswers(questions, objectValue(input.answers));
+    // A public form can reuse its captured leads. An entered address does not authenticate an imported profile.
+    const existing = email ? workspaceLandingLeadByEmail(page.workspaceId, email) : null;
+    const userId = email ? existing?.id ?? `lead_${randomUUID()}` : null;
+    if (userId) applyProfileRows([{
+      external_id: userId,
+      email,
+      email_subscription_status: input.consent === true ? "opted_in" : existing?.emailSubscriptionStatus ?? "unsubscribed",
+      attributes: { source_landing_page: page.id, ...Object.fromEntries(questions.map(q => [`survey_${q.id}`, answers[q.id]])) },
+    }], page.workspaceId);
+    const submission = createResource({ type: "landing-page-submissions", name: page.name, status: "Received", data: {
+      pageId: page.id, surveyId: page.survey?.id, userId, workspaceId: page.workspaceId, publicationId: page.data.publicationId,
+      answers, questionLabels: Object.fromEntries(questions.map(question => [question.id, question.label])),
+    } });
+    if (userId) {
+      const interactions = questions.length ? ["form", "survey"] : ["form"];
+      for (const interaction of interactions) trackProfileEvent({
+        userId, name: `landing_page_${interaction}_submitted`,
+        properties: { kind: "landing_page", landingPageId: page.id, interaction, submissionId: submission.id },
+      });
+    }
+    return { success: true, message: String(page.data.successMessage || page.survey?.data.successMessage || "Thank you.") };
+  });
 }

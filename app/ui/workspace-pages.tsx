@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, Plus, RefreshCw } from "lucide-react";
+import { calendarDate, calendarItemPath, occursOn, type CalendarItem } from "@/lib/content-calendar-model";
 import { routeForPage } from "@/lib/navigation";
 import { workspaceModules } from "@/lib/workspace-modules";
 import ModuleManager from "./module-manager";
@@ -18,48 +19,249 @@ const groups: Record<string, { title: string; description: string; pages: string
   settings: { title: "Settings", description: "Manage applications, channels, governance and workspace access.", pages: ["app-settings", "apis-and-identifiers", "message-activity-log", "event-user-log", "internal-groups", "exports-log", "tag-management", "email-preferences", "frequency-capping-rules", "push-settings", "approval-workflow", "localization-settings", "banner-placements", "brand-guidelines", "messaging-rate-limits", "billing", "user-management"] },
   agents: { title: "Agent Console", description: "Configure Canvas, data and catalog agents, and review their execution results.", pages: ["canvas-step-agents", "data-agents", "catalog-agents", "ai-decisioning"] },
 };
-export const workspaceTitle = (page: string) => workspaceModules[page]?.title ?? ({ canvas: "Canvas", campaigns: "Campaigns", "sms-mms-rcs-performance": "SMS/MMS/RCS Performance", "apis-and-identifiers": "APIs and Identifiers" } as Record<string, string>)[page] ?? page.split("-").map(v => v[0]?.toUpperCase() + v.slice(1)).join(" ");
+export const workspaceTitle = (page: string) => workspaceModules[page]?.title ?? ({ canvas: "Canvas", campaigns: "Campaigns", "sms-mms-rcs-performance": "SMS/MMS/RCS Performance", "apis-and-identifiers": "APIs and Identifiers", "messaging-diagnostics": "Messaging Observability" } as Record<string, string>)[page] ?? page.split("-").map(v => v[0]?.toUpperCase() + v.slice(1)).join(" ");
 export function WorkspaceHub({ page, openPage }: { page: string; openPage: (page: string) => void }) { const group = groups[page]; return <WorkspacePage title={group.title} description={group.description}><div className={styles.grid3}>{group.pages.map(p => <button className={styles.linkCard} key={p} onClick={() => openPage(p)}><strong>{workspaceTitle(p)}</strong><p>{workspaceModules[p]?.description ?? `Open ${workspaceTitle(p).toLowerCase()} to view and manage your workspace.`}</p><span className={styles.link}>Open workspace →</span></button>)}</div></WorkspacePage>; }
 
-export function SupplementaryWorkspace({ page, notify, openPage }: { page: string; notify: (s: string) => void; openPage: (p: string) => void }) {
+export function SupplementaryWorkspace({ page, workspaceId, notify, openPage }: { page: string; workspaceId: string; notify: (s: string) => void; openPage: (p: string) => void }) {
   if (groups[page]) return <WorkspaceHub page={page} openPage={openPage}/>;
-  if (page === "content-calendar") return <ContentCalendar/>;
+  if (page === "content-calendar") return <ContentCalendar workspaceId={workspaceId}/>;
   if (page === "apis-and-identifiers") return <ApiIdentifiers notify={notify}/>;
   if (page === "custom-events") return <CustomEventsPage/>;
   if (page === "content-blocks") return <ContentBlocksPage notify={notify}/>;
   if (page === "import-users") return <UserImport notify={notify}/>;
   if (page === "performance") return <PerformanceOverview/>;
   if (page === "getting-started") return <GettingStartedPage openPage={openPage}/>;
-  if (page === "messaging-diagnostics") return <MessagingDiagnostics/>;
-  if (page === "message-activity-log") return <MessagingDiagnostics title="Message Activity Log"/>;
+  if (page === "messaging-diagnostics") return <MessagingDiagnostics workspaceId={workspaceId}/>;
+  if (page === "message-activity-log") return <MessagingDiagnostics title="Message Activity Log" workspaceId={workspaceId}/>;
   if (page === "event-user-log") return <EventUserLog/>;
   if (page === "exports-log") return <ExportsLog notify={notify}/>;
   if (page === "manage-audience") return <ManageAudience notify={notify}/>;
   if (page === "approval-workflow") return <ApprovalWorkspace notify={notify}/>;
   if (page === "billing") return <BillingWorkspace/>;
   if (page === "solutions-partners") return <SolutionsPartners/>;
-  if (workspaceModules[page]) return <ModuleManager key={page} page={page} notify={notify}/>;
+  if (workspaceModules[page]) return <ModuleManager key={page} page={page} workspaceId={workspaceId} notify={notify}/>;
   return <WorkspacePage title="Page not found" description="This page is not available."><button className="secondary" onClick={() => openPage("campaigns")}><ArrowLeft size={15}/> Back to Campaigns</button></WorkspacePage>;
 }
 
-function ContentCalendar() {
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1)); const [channel, setChannel] = useState("All"); const [view, setView] = useState("Month");
-  const [items, setItems] = useState<Array<{ id: string; name: string; channel?: string; status: string; schedule?: string; config?: Record<string, unknown>; wizard?: Record<string, unknown> }>>([]); const [error, setError] = useState("");
-  useEffect(() => { void requestJson<{ campaigns: typeof items; canvases: typeof items }>("/api/workspace/calendar").then(r => setItems([...r.campaigns, ...r.canvases.map(c => ({ ...c, channel: "canvas" }))])).catch(e => setError(e.message)); }, []);
-  const dated = items.flatMap(item => { const delivery = (item.config?.delivery ?? {}) as Record<string, unknown>; const date = String(delivery.startDate ?? ""); return date ? [{ ...item, date }] : []; }).filter(i => channel === "All" || i.channel === channel);
-  const cells = Array.from({ length: 42 }, (_, index) => { const day = new Date(month.getFullYear(), month.getMonth(), 1 - month.getDay() + index); const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`; return { day, key }; });
-  return <WorkspacePage title="Content Calendar" description="View scheduled campaigns by send date and channel."><div className={styles.toolbar}><button className="secondary" aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16}/></button><h2>{month.toLocaleDateString("en", { year: "numeric", month: "long" })}</h2><button className="secondary" aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16}/></button><button className="secondary" onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>Today</button><select aria-label="Channel" value={channel} onChange={e => setChannel(e.target.value)}><option>All</option>{["email", "push", "iam", "sms", "whatsapp", "webhook", "canvas"].map(c => <option key={c}>{c}</option>)}</select><Tabs values={["Month", "List"]} value={view} onChange={setView}/><button className="secondary" onClick={() => downloadCsv("content-calendar", dated)}>Export</button></div>{error && <Notice error>{error}</Notice>}{view === "Month" ? <Card><div className={styles.calendar}>{["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => <div className={styles.calendarHeader} key={day}>{day}</div>)}{cells.map(({ day, key }) => <div key={key} className={key === new Date().toLocaleDateString("en-CA") ? styles.today : ""} style={{ opacity: day.getMonth() === month.getMonth() ? 1 : .45 }}><b>{day.getDate()}</b>{dated.filter(i => i.date.startsWith(key)).map(item => <a key={item.id} href={item.channel === "canvas" ? `/engagement/canvas/${item.id}` : `/engagement/campaigns/${item.id}`}><button title={`${item.name} · ${item.status}`}>{item.channel} · {item.name}</button></a>)}</div>)}</div>{!dated.length && <p className={styles.subtle}>No campaigns have a designated send date. Set a start date in Schedule Delivery.</p>}</Card> : <Card><div className={styles.tableWrap}><table><thead><tr><th>Date</th><th>Campaign</th><th>Channel</th><th>Status</th></tr></thead><tbody>{dated.sort((a, b) => a.date.localeCompare(b.date)).map(i => <tr key={i.id}><td>{i.date}</td><td><a href={`/engagement/campaigns/${i.id}`}>{i.name}</a></td><td>{i.channel}</td><td>{i.status}</td></tr>)}</tbody></table>{!dated.length && <Empty>No scheduled campaigns.</Empty>}</div></Card>}</WorkspacePage>;
+const calendarChannels: Record<string, string> = {
+  email: "Email", iam: "In-App Message", sms: "SMS/MMS/RCS", webhook: "Webhook", whatsapp: "WhatsApp",
+  push: "Push", banner: "Banner", content: "Content Card", line: "LINE", multichannel: "Multichannel", canvas: "Canvas",
+};
+
+function ContentCalendar({ workspaceId }: { workspaceId: string }) {
+  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [channel, setChannel] = useState("All");
+  const [view, setView] = useState("Month");
+  const [status, setStatus] = useState("All");
+  const [items, setItems] = useState<CalendarItem[]>([]);
+  const [selected, setSelected] = useState<{ item: CalendarItem; date: string } | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    void requestJson<{ entries: CalendarItem[] }>(`/api/workspace/calendar?${new URLSearchParams({ workspaceId })}`, { signal: controller.signal })
+      .then(result => setItems(result.entries))
+      .catch(error => { if (!controller.signal.aborted) setError(error.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [workspaceId]);
+
+  const filtered = items.filter(item => (channel === "All" || channel === item.channel) && (status === "All" || status === item.status));
+  const cells = Array.from({ length: 42 }, (_, index) => {
+    const day = new Date(month.getFullYear(), month.getMonth(), 1 - month.getDay() + index);
+    const date = calendarDate(day);
+    return { day, date, items: filtered.filter(item => occursOn(item, date)).sort((a, b) => a.time.localeCompare(b.time) || a.name.localeCompare(b.name)) };
+  });
+  const list = cells.filter(cell => cell.day.getMonth() === month.getMonth()).flatMap(cell => cell.items.map(item => ({ date: cell.date, item })));
+  const move = (offset: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + offset, 1));
+  const label = (item: CalendarItem) => calendarChannels[item.channel] ?? item.channel;
+
+  return <WorkspacePage title="Content Calendar" description="View scheduled sends and Canvas entry dates. Open an item to see its delivery activity.">
+    <Card>
+      <div className={styles.toolbar}>
+        <button className="secondary" aria-label="Previous month" onClick={() => move(-1)}><ChevronLeft size={16}/></button>
+        <h2 className={styles.monthLabel}>{month.toLocaleDateString("en", { year: "numeric", month: "long" })}</h2>
+        <button className="secondary" aria-label="Next month" onClick={() => move(1)}><ChevronRight size={16}/></button>
+        <button className="secondary" onClick={() => { const today = new Date(); setMonth(new Date(today.getFullYear(), today.getMonth(), 1)); }}>Today</button>
+        <select aria-label="Channel" value={channel} onChange={event => setChannel(event.target.value)}><option value="All">All channels</option>{Object.entries(calendarChannels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>
+        <select aria-label="Status" value={status} onChange={event => setStatus(event.target.value)}><option value="All">All statuses</option>{[...new Set(items.map(item => item.status))].sort().map(value => <option key={value}>{value}</option>)}</select>
+        <Tabs values={["Month", "List"]} value={view} onChange={setView}/>
+        <button className="secondary" disabled={!list.length} onClick={() => downloadCsv("content-calendar", list.map(({ date, item }) => ({ date, name: item.name, time: item.time, channel: label(item), status: item.status, ...item.metrics })))}><Download size={15}/> Export</button>
+      </div>
+      {error && <Notice error>{error}</Notice>}
+      {loading ? <Empty>Loading schedule…</Empty> : view === "Month" ? <>
+        <div className={styles.calendarScroll}><div className={styles.calendar}>
+          {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => <div className={styles.calendarHeader} key={day}>{day}</div>)}
+          {cells.map(({ day, date, items }) => <div key={date} className={date === calendarDate(new Date()) ? styles.today : ""} style={{ opacity: day.getMonth() === month.getMonth() ? 1 : .5 }}>
+            <time dateTime={date}>{day.getDate()}</time>
+            {items.map(item => <button key={item.id} type="button" title={`${label(item)} · ${item.name}`} onClick={() => setSelected({ item, date })}>{item.time && <small>{item.time} </small>}{item.name}</button>)}
+          </div>)}
+        </div></div>
+        {!list.length && !error && <p className={styles.subtle}>No scheduled sends or Canvas entries match this month.</p>}
+      </> : <div className={styles.tableWrap}>
+        <table><thead><tr><th>Date</th><th>Scheduled item</th><th>Channel</th><th>Status</th></tr></thead><tbody>
+          {list.map(({ item, date }) => <tr key={`${item.id}:${date}`}><td>{date} {item.time}</td><td><button className="link-button" onClick={() => setSelected({ item, date })}>{item.name}</button></td><td>{label(item)}</td><td><Badge>{item.status}</Badge></td></tr>)}
+        </tbody></table>
+        {!list.length && !error && <Empty>No scheduled sends or Canvas entries match this month.</Empty>}
+      </div>}
+    </Card>
+    {selected && <Modal title={selected.item.name} onClose={() => setSelected(null)}>
+      <p>{selected.date} {selected.item.time} {selected.item.timezone} · {selected.item.frequency}</p>
+      <p><Badge>{label(selected.item)}</Badge> <Badge>{selected.item.status}</Badge></p>
+      <h3>Recorded delivery activity</h3>
+      <div className={styles.grid3}>{Object.entries(selected.item.metrics).map(([name, value]) => <div key={name} className={styles.metric}><span>{name}</span><b>{value.toLocaleString()}</b></div>)}</div>
+      <p><a href={calendarItemPath(selected.item, workspaceId)}>Open {selected.item.channel === "canvas" ? "Canvas" : "campaign"}</a></p>
+    </Modal>}
+  </WorkspacePage>;
 }
-type LogEvent = { id: string; user_id: string; campaign_id: string; campaign_name?: string; channel: string; event_type: string; created_at: string; data_json: string };
-function MessagingDiagnostics({ title = "Messaging Observability" }: { title?: string }) {
-  const [events, setEvents] = useState<LogEvent[]>([]); const [error, setError] = useState(""); const [selected, setSelected] = useState<LogEvent | null>(null); const [q, setQ] = useState(""); const [type, setType] = useState("All");
-  const reload = () => requestJson<{ data: LogEvent[] }>("/api/workspace/diagnostics").then(r => setEvents(r.data)).catch(e => setError(e.message));
-  useEffect(() => { void reload(); }, []);
-  const filtered = events.filter(e => (type === "All" || e.event_type === type) && `${e.campaign_name} ${e.user_id} ${e.id}`.toLowerCase().includes(q.toLowerCase()));
-  return <WorkspacePage title={title} description="Trace delivery, failure and suppression events across Campaigns and Canvases." actions={<button className="secondary" onClick={() => void reload()}><RefreshCw size={15}/> Refresh</button>}><div className={styles.grid3}>{["delivered", "failed", "deferred", "suppressed", "unreachable", "frequency_capped"].map(t => <button className={styles.metric} key={t} onClick={() => setType(t)}><span>{t.replaceAll("_", " ")}</span><b>{events.filter(e => e.event_type === t).length}</b></button>)}</div>{error && <Notice error>{error}</Notice>}<Card><div className={styles.toolbar}><input className={styles.input} style={{ maxWidth: 400 }} placeholder="Search campaign, user or event ID" value={q} onChange={e => setQ(e.target.value)}/><select aria-label="Event type" value={type} onChange={e => setType(e.target.value)}><option>All</option>{[...new Set(events.map(e => e.event_type))].map(v => <option key={v}>{v}</option>)}</select><button className="secondary" onClick={() => downloadCsv("messaging-observability", filtered)}>Export</button></div><EventTable events={filtered} onSelect={setSelected}/></Card>{selected && <Modal title="Event details" onClose={() => setSelected(null)}><pre className={styles.code}>{JSON.stringify({ ...selected, data: parse(selected.data_json) }, null, 2)}</pre></Modal>}</WorkspacePage>;
+type LogEvent = { id: string; user_id: string; campaign_id: string; campaign_name?: string; source?: "campaign" | "canvas" | "banner"; channel: string; event_type: string; created_at: string; data_json: string };
+type EventPage = { data: LogEvent[]; nextOffset: number | null; snapshot: number | null; counts: Record<string, number>; types: string[]; channels: string[] };
+const emptyEventPage: EventPage = { data: [], nextOffset: null, snapshot: null, counts: {}, types: [], channels: [] };
+const diagnosticPageSize = 50;
+const diagnosticOutcomes = ["delivered", "failed", "deferred", "suppressed", "unreachable", "frequency_capped"];
+const diagnosticFilterDefaults = { q: "", type: "All", source: "All", channel: "All", environment: "All activity", startDate: "", endDate: "" };
+
+function eventDateBoundary(value: string, end = false) {
+  if (!value) return "";
+  const date = new Date(`${value}T00:00:00`);
+  if (end) date.setDate(date.getDate() + 1);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : "";
 }
+
+function MessagingDiagnostics({ title = "Messaging Observability", workspaceId }: { title?: string; workspaceId: string }) {
+  const [page, setPage] = useState(emptyEventPage);
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState<LogEvent | null>(null);
+  const [filters, setFilters] = useState(diagnosticFilterDefaults);
+  const [offset, setOffset] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const { q, type, source, channel, environment, startDate, endDate } = filters;
+  const change = (key: keyof typeof filters, value: string) => {
+    setFilters(current => ({ ...current, [key]: value }));
+    setOffset(0);
+  };
+  const invalidRange = Boolean(startDate && endDate && startDate > endDate);
+  const filterParams = new URLSearchParams({
+    workspaceId, q, type, source, channel, environment,
+    from: eventDateBoundary(startDate), before: eventDateBoundary(endDate, true),
+  }).toString();
+  const endpoint = "/api/workspace/diagnostics";
+  useEffect(() => {
+    if (invalidRange) { setPage(emptyEventPage); setLoading(false); return; }
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    const timer = window.setTimeout(() => {
+      void requestJson<EventPage>(`${endpoint}?${filterParams}&offset=${offset}&limit=${diagnosticPageSize}`, { signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted) setPage(result); })
+        .catch(error => { if (!controller.signal.aborted) { setPage(emptyEventPage); setError(error.message); } })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, 180);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [filterParams, offset, refresh, invalidRange]);
+  const exportEvents = async () => {
+    setExporting(true);
+    setError("");
+    try {
+      const rows: LogEvent[] = [];
+      const params = new URLSearchParams(filterParams);
+      params.set("view", "rows");
+      params.set("limit", "500");
+      let next: number | null = 0;
+      while (next !== null) {
+        params.set("offset", String(next));
+        const batch: EventPage = await requestJson<EventPage>(`${endpoint}?${params}`);
+        rows.push(...batch.data);
+        next = batch.nextOffset;
+        if (batch.snapshot !== null) params.set("snapshot", String(batch.snapshot));
+      }
+      if (rows.length) downloadCsv("messaging-observability", rows);
+    } catch (error) { setError(error instanceof Error ? error.message : "Unable to export events."); }
+    finally { setExporting(false); }
+  };
+  const types = [...new Set([...diagnosticOutcomes, ...page.types])].sort();
+  const details = selected ? parse(selected.data_json) : null;
+  const runId = typeof details?.canvasRunId === "string" ? details.canvasRunId : "";
+  return <WorkspacePage title={title} description="Trace delivery events across Campaigns, Canvases and Banners." actions={<button className="secondary" disabled={loading} onClick={() => { setOffset(0); setRefresh(value => value + 1); }}><RefreshCw size={15}/> Refresh</button>}>
+    {error && <Notice error>{error}</Notice>}
+    <div className={styles.grid3}>{diagnosticOutcomes.map(outcome => <button className={styles.metric} key={outcome} aria-pressed={type === outcome} onClick={() => change("type", type === outcome ? "All" : outcome)}><span>{outcome.replaceAll("_", " ")}</span><b>{page.counts[outcome] ?? 0}</b></button>)}</div>
+    <Card>
+      <div className={styles.toolbar}>
+        <input className={styles.input} style={{ maxWidth: 360 }} aria-label="Search message events" placeholder="Search by campaign, user, step or event ID" value={q} onChange={event => change("q", event.target.value)}/>
+        <select aria-label="Source" value={source} onChange={event => change("source", event.target.value)}><option value="All">All sources</option><option value="campaign">Campaign</option><option value="canvas">Canvas</option><option value="banner">Banner</option></select>
+        <select aria-label="Channel" value={channel} onChange={event => change("channel", event.target.value)}><option value="All">All channels</option>{page.channels.map(value => <option key={value} value={value}>{calendarChannels[value] ?? value}</option>)}</select>
+        <select aria-label="Event type" value={type} onChange={event => change("type", event.target.value)}><option value="All">All event types</option>{types.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}</select>
+        <select aria-label="Live or test" value={environment} onChange={event => change("environment", event.target.value)}><option>All activity</option><option>Live</option><option>Test</option><option>Simulated</option></select>
+        <FormField label="From date"><input type="date" value={startDate} max={endDate || undefined} onChange={event => change("startDate", event.target.value)}/></FormField>
+        <FormField label="Through date"><input type="date" value={endDate} min={startDate || undefined} onChange={event => change("endDate", event.target.value)}/></FormField>
+        <button className="secondary" disabled={invalidRange || loading || exporting || !page.data.length} onClick={() => void exportEvents()}><Download size={15}/> {exporting ? "Exporting…" : "Export"}</button>
+      </div>
+      {invalidRange ? <Notice error>Choose an end date on or after the start date.</Notice> : <>
+        {loading ? <Empty>Loading message events…</Empty> : <EventTable events={page.data} onSelect={setSelected}/>}
+        {(offset > 0 || page.nextOffset !== null) && <div className={styles.toolbar}>
+          <button type="button" className="secondary" disabled={loading || offset === 0} onClick={() => setOffset(Math.max(0, offset - diagnosticPageSize))}>Previous page</button>
+          <span>Page {Math.floor(offset / diagnosticPageSize) + 1}</span>
+          <button type="button" className="secondary" disabled={loading || page.nextOffset === null} onClick={() => setOffset(page.nextOffset ?? offset)}>Next page</button>
+        </div>}
+      </>}
+    </Card>
+    {selected && <Modal title="Event details" onClose={() => setSelected(null)}>
+      <dl className={styles.eventDetails}><dt>Outcome</dt><dd><Badge>{selected.event_type.replaceAll("_", " ")}</Badge></dd><dt>Recipient</dt><dd>{selected.user_id}</dd><dt>Time</dt><dd>{new Date(selected.created_at).toLocaleString()}</dd>
+        {typeof details?.nodeId === "string" && <><dt>Canvas step</dt><dd>{details.nodeId}</dd></>}
+        {runId && <><dt>Canvas run</dt><dd>{runId}</dd></>}
+        <dt>Source</dt><dd>{selected.source && selected.source !== "banner" ? <a href={calendarItemPath({ id: selected.campaign_id, channel: selected.source }, workspaceId)}>{selected.campaign_name ?? selected.campaign_id}</a> : selected.campaign_name ?? selected.campaign_id}</dd>
+      </dl>
+      {typeof details?.error === "string" && <Notice error>{details.error}</Notice>}
+      <RecipientTimeline key={JSON.stringify([workspaceId, selected.campaign_id, selected.user_id, runId])} workspaceId={workspaceId} event={selected} runId={runId} onSelect={setSelected}/>
+      <details><summary>Event payload</summary><pre className={styles.code}>{JSON.stringify({ ...selected, data_json: undefined, data: details }, null, 2)}</pre></details>
+    </Modal>}
+  </WorkspacePage>;
+}
+
+function RecipientTimeline({ workspaceId, event, runId, onSelect }: { workspaceId: string; event: LogEvent; runId: string; onSelect: (event: LogEvent) => void }) {
+  const [items, setItems] = useState<LogEvent[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(0);
+  const [snapshot, setSnapshot] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const load = async () => {
+    if (loading || nextOffset === null) return;
+    setLoading(true);
+    setError("");
+    const params = new URLSearchParams({ workspaceId, ownerId: event.campaign_id, userId: event.user_id, runId, view: "rows", limit: "20", offset: String(nextOffset) });
+    if (snapshot !== null) params.set("snapshot", String(snapshot));
+    try {
+      const page = await requestJson<EventPage>(`/api/workspace/diagnostics?${params}`);
+      setItems(current => [...current, ...page.data]);
+      setNextOffset(page.nextOffset);
+      setSnapshot(page.snapshot);
+    } catch (error) { setError(error instanceof Error ? error.message : "Unable to load recipient timeline."); }
+    finally { setLoading(false); }
+  };
+  return <details onToggle={toggle => { if (toggle.currentTarget.open && nextOffset === 0 && !error) void load(); }}>
+    <summary>Recipient timeline</summary>
+    {error && <Notice error>{error}</Notice>}
+    {loading && <p role="status">Loading timeline…</p>}
+    <ul>{items.map(item => <li key={item.id}><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>{" "}
+      {item.id === event.id ? <strong>{item.event_type.replaceAll("_", " ")}</strong> : <button type="button" className="link-button" onClick={() => onSelect(item)}>{item.event_type.replaceAll("_", " ")}</button>}
+    </li>)}</ul>
+    {nextOffset !== null && !loading && <button type="button" className="secondary small" onClick={() => void load()}>{error ? "Retry" : "Load more events"}</button>}
+  </details>;
+}
+
 function parse(value: string) { try { return JSON.parse(value); } catch { return value; } }
-function EventTable({ events, onSelect }: { events: LogEvent[]; onSelect: (e: LogEvent) => void }) { const [count, setCount] = useState(50); return <><div className={styles.tableWrap}><table><thead><tr><th>Event time</th><th>Event type</th><th>User ID</th><th>Campaign / Canvas</th><th>Channel</th><th/></tr></thead><tbody>{events.slice(0, count).map(e => <tr key={e.id}><td>{new Date(e.created_at).toLocaleString()}</td><td><Badge>{e.event_type}</Badge></td><td>{e.user_id}</td><td>{e.campaign_name ?? e.campaign_id}</td><td>{e.channel}</td><td><button className="link-button" onClick={() => onSelect(e)}>Details</button></td></tr>)}</tbody></table>{!events.length && <Empty>No events match these filters.</Empty>}</div>{events.length > count && <button className="secondary" onClick={() => setCount(count + 50)}>Load more</button>}</>; }
+function EventTable({ events, onSelect }: { events: LogEvent[]; onSelect: (event: LogEvent) => void }) {
+  return <div className={styles.tableWrap}>
+    <table><thead><tr><th>Event time</th><th>Event type</th><th>User ID</th><th>Campaign / Canvas / Banner</th><th>Channel</th><th/></tr></thead>
+      <tbody>{events.map(event => <tr key={event.id}><td>{new Date(event.created_at).toLocaleString()}</td><td><Badge>{event.event_type}</Badge></td>
+        <td>{event.user_id}</td><td>{event.campaign_name ?? event.campaign_id}</td><td>{event.channel}</td>
+        <td><button className="link-button" onClick={() => onSelect(event)}>Details</button></td></tr>)}</tbody>
+    </table>
+    {!events.length && <Empty>No events match these filters.</Empty>}
+  </div>;
+}
 function EventUserLog() {
   const [user, setUser] = useState(""); const [query, setQuery] = useState(""); const [tab, setTab] = useState("Message Events"); const [error, setError] = useState(""); const [events, setEvents] = useState<LogEvent[]>([]); const [custom, setCustom] = useState<WorkspaceRow[]>([]); const [selected, setSelected] = useState<unknown>();
   useEffect(() => { void requestJson<{ data: LogEvent[]; userEvents: WorkspaceRow[] }>(`/api/workspace/events?user=${encodeURIComponent(query)}`).then(r => { setEvents(r.data); setCustom(r.userEvents.filter(v => !query || String(v.data.userId).includes(query))); }).catch(e => setError(e.message)); }, [query]);

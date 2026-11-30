@@ -5,7 +5,9 @@ import {frequencySnapshot,saveFrequencySettings,validateFrequencyResource,valida
 import {compareAudienceValue,audienceComparisonIssues,type AudienceValueKind} from "./audience-rule-model";
 import { validateModule, workspaceModules, objectValue, evaluateFlag, stableBucket } from "./workspace-modules";
 import { prepareInAppPreview, validateInAppSnapshot } from "./in-app-runtime";
-import { variantsFor as inAppVariants } from "./in-app-model";
+import { variantsFor as inAppVariants, type InAppVariant } from "./in-app-model";
+import { surveyAnswerLabels } from "./in-app-survey";
+import { publishedLandingData } from "./landing-page-model";
 import {findTagInteraction,findCampaignInteraction,type TaggedInteraction} from "./tag-interactions";
 import { initializeTags, assignTags, listTags, listTagAliases, createTag, changeTag, tagCampaigns, tagResources } from "./tag-store";
 
@@ -172,6 +174,7 @@ function db() {
       id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, channel TEXT NOT NULL, user_id TEXT NOT NULL,
       event_type TEXT NOT NULL, created_at TEXT NOT NULL, data_json TEXT NOT NULL DEFAULT '{}'
     );
+    CREATE INDEX IF NOT EXISTS message_events_created ON message_events (created_at DESC, id DESC);
     CREATE TABLE IF NOT EXISTS execution_runs (
       id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, state TEXT NOT NULL, eligible_count INTEGER NOT NULL,
       delivered_count INTEGER NOT NULL, failed_count INTEGER NOT NULL, created_at TEXT NOT NULL, snapshot_json TEXT NOT NULL
@@ -1070,8 +1073,32 @@ export function sdkCampaignMessages(userId:string){
   });
   return{banners:eligible.filter(r=>r.data.channel==="banner"),content_cards:eligible.filter(r=>r.data.channel==="content").sort((a,b)=>Number(b.data.pinned)-Number(a.data.pinned)),in_app_messages:eligible.filter(r=>r.data.channel==="iam").slice(0,1)};
 }
+
+export function sdkWorkspaceBanners(user: UserRecord) {
+  const dismissed = db().prepare("SELECT json_extract(data_json,'$.bannerId') AS bannerId FROM resources WHERE type='banner-dismissals' AND json_extract(data_json,'$.userId')=?").all(user.id) as Array<{ bannerId: string }>;
+  const hidden = new Set(dismissed.map(row => row.bannerId));
+  return listResources("banners").filter(banner => banner.status === "Active"
+    && String(banner.data.workspaceId ?? "local") === userProfileWorkspace(user)
+    && !hidden.has(banner.id)
+    && (!banner.data.expiresAt || Date.parse(String(banner.data.expiresAt)) > Date.now()))
+    .sort((a, b) => Number(b.data.priority ?? 0) - Number(a.data.priority ?? 0));
+}
+
 export function sdkMessageReceipt(userId:string,messageId:string,event:string){
- const message=getResource(messageId),user=getUser(userId);if(!message||!user||message.type!=='sdk-messages'||message.data.userId!==userId)throw new Error('Message not found for this user.');
+ const message=getResource(messageId),user=getUser(userId);
+ if (message?.type === "banners" && event === "dismissed" && user && String(message.data.workspaceId ?? "local") === userProfileWorkspace(user)) {
+   return workspaceTransaction(() => {
+     const existing = db().prepare("SELECT 1 FROM resources WHERE type='banner-dismissals' AND json_extract(data_json,'$.bannerId')=? AND json_extract(data_json,'$.userId')=? LIMIT 1").get(message.id, user.id);
+     if (!existing && message.status === "Active") {
+       const workspaceId = userProfileWorkspace(user);
+       createResource({ type: "banner-dismissals", name: message.name, status: "Dismissed", data: { bannerId: message.id, userId: user.id, workspaceId } });
+       db().prepare("INSERT INTO message_events VALUES (?,?,?,?,?,?,?)").run(uid("evt"), message.id, "banner", user.id, event, now(),
+         JSON.stringify({ bannerId: message.id, placement: message.data.placement, sdkEvent: event, workspaceId }));
+     }
+     return { recorded: true, event };
+   });
+ }
+ if(!message||!user||message.type!=='sdk-messages'||message.data.userId!==userId)throw new Error('Message not found for this user.');
  const canvas=getCanvas(String(message.data.canvasId??message.data.campaignId));if(canvas&&canvas.workspaceId!==String(userProfileWorkspace(user)))throw new Error('Message not found in this workspace.');
  if(canvas&&message.data.test!==true)canvasRuntimeUserExited(canvas.id,userId,typeof message.data.canvasRunId==='string'?message.data.canvasRunId:undefined);
  if(!['impression','read','clicked','dismissed'].includes(event))throw new Error('Unsupported message receipt.');
@@ -1082,19 +1109,64 @@ export function sdkMessageReceipt(userId:string,messageId:string,event:string){
  return{recorded:true,event:eventType};
 }
 
+export function submitSdkSurvey(userId: string, messageId: string, answer: unknown) {
+  return workspaceTransaction(() => {
+    const message = getResource(messageId);
+    const variant = message?.data.payload as InAppVariant | undefined;
+    const user = getUser(userId);
+    if (!user || message?.type !== "sdk-messages" || message.data.channel !== "iam" || message.data.userId !== userId || variant?.editorMode !== "survey" || !variant.survey) throw new Error("Survey message not found for this user.");
+    const ownerId = String(message.data.campaignId);
+    const canvas = message.data.canvasId ? getCanvas(String(message.data.canvasId)) : null;
+    const campaign = canvas ? null : getCampaign(ownerId);
+    const workspaceId = String(canvas?.workspaceId ?? campaign?.config.workspaceId ?? "local");
+    if ((!canvas && !campaign) || userProfileWorkspace(user) !== workspaceId) throw new Error("Survey message not found for this workspace.");
+    const labels = surveyAnswerLabels(variant.survey, answer);
+    const alreadySubmitted = db().prepare("SELECT 1 FROM resources WHERE type='survey-responses' AND json_extract(data_json,'$.messageId')=? LIMIT 1").get(message.id);
+    if (alreadySubmitted) return { recorded: true, message: variant.survey.confirmationTitle };
+    const test = message.data.test === true;
+    const runId = typeof message.data.canvasRunId === "string" ? message.data.canvasRunId : undefined;
+    if (message.status !== "Available" || message.data.expiresAt && Date.parse(String(message.data.expiresAt)) <= Date.now() || !test && ((canvas?.status ?? campaign?.status) !== "Active" || canvas && canvasRuntimeUserExited(canvas.id, userId, runId))) throw new Error("This survey is no longer available.");
+    createResource({ type: "survey-responses", name: variant.survey.title, status: "Recorded", data: {
+      messageId: message.id, userId, surveyId: variant.id, answers: labels, workspaceId, test,
+      ...(canvas ? { canvasId: canvas.id, stepId: message.data.nodeId } : { campaignId: ownerId }),
+    } });
+    updateResource(message.id, { status: "Dismissed" });
+    const id = uid("evt"), at = now();
+    const data = { sdkMessageId: message.id, variantId: variant.id, surveyId: variant.id, workspaceId, test, ...(canvas ? { canvasId: canvas.id, nodeId: message.data.nodeId, canvasRunId: runId } : {}) };
+    db().prepare("INSERT INTO message_events VALUES (?,?,?,?,?,?,?)").run(id, ownerId, "iam", userId, "survey_submitted", at, JSON.stringify(data));
+    if (!test) ingestCanvasMessageFact({ id, ownerId, userId, channel: "iam", event: "survey_submitted", at, data });
+    return { recorded: true, message: variant.survey.confirmationTitle };
+  });
+}
+
 function mapUser(row: Record<string, unknown>): UserRecord {
   return { id: String(row.id), email: String(row.email), firstName: String(row.first_name), country: String(row.country), lifecycle: String(row.lifecycle), subscribed: Boolean(row.subscribed), emailSubscriptionStatus: String(row.email_subscription_status ?? (row.subscribed ? "subscribed" : "unsubscribed")) as UserRecord["emailSubscriptionStatus"], reachable: Boolean(row.reachable), attributes: parseJson(String(row.attributes_json), {}) };
 }
 
-export function searchUsers(query = "", start = 0, limit = 20) {
+export function searchUsers(query = "", start = 0, limit = 20, workspaceId?: string) {
   const offset = Number.isFinite(start) ? Math.max(0, Math.floor(start)) : 0;
   const pageSize = Number.isFinite(limit) ? Math.min(1000, Math.max(1, Math.floor(limit))) : 20;
   const term = query.trim().toLowerCase();
-  const condition = "instr(lower(id), ?) > 0 OR instr(lower(email), ?) > 0 OR instr(lower(first_name), ?) > 0";
-  const total = (db().prepare(`SELECT count(*) AS count FROM users WHERE ${condition}`).get(term, term, term) as { count: number }).count;
-  const rows = db().prepare(`SELECT * FROM users WHERE ${condition} ORDER BY CAST(SUBSTR(id, 6) AS INTEGER) LIMIT ? OFFSET ?`).all(term, term, term, pageSize, offset) as Record<string, unknown>[];
-  const settings = globalControlSettings();
+  const condition = `(instr(lower(id), ?) > 0 OR instr(lower(email), ?) > 0 OR instr(lower(first_name), ?) > 0)${workspaceId === undefined ? "" : ` AND ${audienceProfileWorkspaceSQL("u")} = ?`}`;
+  const args = workspaceId === undefined ? [term, term, term] : [term, term, term, workspaceId];
+  const total = (db().prepare(`SELECT count(*) AS count FROM users u WHERE ${condition}`).get(...args) as { count: number }).count;
+  const rows = db().prepare(`SELECT * FROM users u WHERE ${condition} ORDER BY CAST(SUBSTR(id, 6) AS INTEGER),id LIMIT ? OFFSET ?`).all(...args, pageSize, offset) as Record<string, unknown>[];
   return { data: rows.map(row => ({ ...mapUser(row), globalControlGroup: userGlobalCohort(String(row.id), globalControlSettings(String(userProfileWorkspace(mapUser(row))))) === "control" })), total, start: offset, limit: pageSize };
+}
+
+export function workspacePreviewUser(workspaceId: string, identifier?: string) {
+  const condition = identifier ? "AND (id = ? OR lower(email) = lower(?))" : "AND reachable = 1";
+  const order = identifier ? "CASE WHEN id = ? THEN 0 ELSE 1 END,id" : "random()";
+  const args = identifier ? [workspaceId, identifier, identifier, identifier] : [workspaceId];
+  const row = db().prepare(`SELECT * FROM users u WHERE ${audienceProfileWorkspaceSQL("u")} = ? ${condition} ORDER BY ${order} LIMIT 1`).get(...args) as Record<string, unknown> | undefined;
+  return row ? mapUser(row) : null;
+}
+
+export function workspaceLandingLeadByEmail(workspaceId: string, email: string) {
+  const row = db().prepare(`SELECT * FROM users u WHERE ${audienceProfileWorkspaceSQL("u")} = ?
+    AND lower(email) = lower(?) AND id GLOB 'lead_*' AND json_type(attributes_json,'$.source_landing_page') = 'text'
+    ORDER BY id LIMIT 1`).get(workspaceId, email) as Record<string, unknown> | undefined;
+  return row ? mapUser(row) : null;
 }
 
 export function listUserAttributeNames(workspaceId='local') {
@@ -1650,7 +1722,7 @@ async function launchMultichannelCampaign(parent: CampaignRecord,runtimeUserId?:
   return { campaign: getCampaign(parent.id), run: { id, eligible, delivered, failed, deferred, children: childRuns } };
 }
 
-export async function sendTestCampaign(id: string, input: { recipient?: string; mode?: "random" | "existing" | "custom"; customUser?: Record<string, unknown>; variantId?: string; locale?: string; snapshot?:MessageDraft } | string = {}) {
+export async function sendTestCampaign(id: string, input: { recipient?: string; mode?: "random" | "existing" | "custom"; customUser?: Record<string, unknown>; variantId?: string; locale?: string; previewUserId?: string; snapshot?:MessageDraft } | string = {}) {
   let campaign = getCampaign(id);
   if (!campaign) throw new Error("Campaign not found");
   const options=typeof input==="string"?{recipient:input}:input;
@@ -1669,7 +1741,17 @@ export async function sendTestCampaign(id: string, input: { recipient?: string; 
   if(options.customUser!==undefined&&(!options.customUser||typeof options.customUser!=="object"||Array.isArray(options.customUser)))throw new Error("Custom user attributes must be a JSON object.");
   campaign={...campaign,schedule:"One time",config:{...campaign.config,delivery:{schemaVersion:3,timing:"now"}}};
   const index=options.variantId?campaignVariants(campaign).findIndex(v=>v.id===options.variantId):0;if(index<0)throw new Error("Message variant not found.");const selectedVariant=campaignVariants(campaign)[index];campaign=variantDraft(campaign,index);campaign.config={...campaign.config,[variantKey(campaign.channel)]:[selectedVariant],variantSplits:[100],controlGroup:0};
-  const recipient = options.recipient?.trim() || "user_1";
+  const workspaceId = String(parent.config.workspaceId ?? "local");
+  const requestedRecipient = options.recipient?.trim() ?? "";
+  const randomEmailTest = campaign.channel === "email" && options.mode === "random";
+  if (randomEmailTest && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requestedRecipient)) throw new Error("Enter a test email address.");
+  if (randomEmailTest && !options.previewUserId?.trim()) throw new Error("Load a preview user from this workspace before testing.");
+  const targetUser = randomEmailTest ? null : workspacePreviewUser(workspaceId, requestedRecipient || "user_1");
+  const testUser = options.mode === "random"
+    ? (options.previewUserId ? workspacePreviewUser(workspaceId, options.previewUserId) : targetUser ?? workspacePreviewUser(workspaceId))
+    : targetUser;
+  if (options.mode === "random" && !testUser) throw new Error("Load a preview user from this workspace before testing.");
+  const recipient = requestedRecipient || testUser?.id || "user_1";
   if(campaign.channel==="sms"&&!/^\+\d{8,15}$/.test(recipient))throw new Error("Enter an E.164 test recipient phone number.");
   assertCampaignSubscriptionCapabilities(campaign);
   subscriptionGroupForChannel(String(campaign.config.subscriptionGroupId??''),campaign.channel,String(parent.config.workspaceId??'local'));
@@ -1677,12 +1759,8 @@ export async function sendTestCampaign(id: string, input: { recipient?: string; 
   if (campaign.channel === "webhook") {
     const issues = campaignComposeIssues(campaign);
     if (issues.length) throw new Error(issues.join(" "));
-    const row = options.mode === "random"
-      ? db().prepare("SELECT * FROM users WHERE reachable = 1 ORDER BY id LIMIT 1").get() as Record<string, unknown> | undefined
-      : db().prepare("SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1").get(recipient, recipient) as Record<string, unknown> | undefined;
-    const user = row ? mapUser(row) : null;
-    const userId = user?.id ?? "custom_test_user";
-    const context = webhookContext(user, options.mode === "custom" ? options.customUser : {});
+    const userId = testUser?.id ?? "custom_test_user";
+    const context = webhookContext(testUser, options.mode === "custom" ? options.customUser : {});
     const variants = normalizeWebhookVariants(campaign);
     const variant = variants.find(item => item.id === options.variantId) ?? variants[0];
     let result: WebhookDeliveryResult;
@@ -1694,13 +1772,14 @@ export async function sendTestCampaign(id: string, input: { recipient?: string; 
     return { recipient, campaign: campaign.name, channel: campaign.channel, createdAt: timestamp, webhook: safeResult, capability: webhookDeliveryCapability() };
   }
   if (campaign.channel === "iam") return {...prepareInAppTest({ campaignId: id, variant: inAppVariants(campaign).find(item => item.id === options.variantId) ?? inAppVariants(campaign)[0], recipients: [recipient], profile: options.customUser ?? {}, override: options.mode === "custom" }),channel:campaign.channel,campaign:campaign.name};
-  if (campaign.channel === "whatsapp") return {...prepareWhatsAppTest({ campaignId: id, config: campaign.config, recipients: [recipient], variantId: options.variantId, profile: options.customUser ?? {}, override: options.mode === "custom" }),channel:campaign.channel,campaign:campaign.name};
+  if (campaign.channel === "whatsapp") return {...prepareWhatsAppTest({ campaignId: id, config: campaign.config, recipients: [recipient], variantId: options.variantId, profile: options.customUser ?? {}, override: options.mode === "custom", locale: options.locale }),channel:campaign.channel,campaign:campaign.name};
   const issues=campaignComposeIssues(campaign);if(campaign.channel==="email")issues.push(...emailSendingIssues(campaign,getEmailPreferences().data));if(issues.length)throw new Error(issues.join(" "));
-  const previewUser=options.mode==="random"?randomCatalogPreviewUser():getUser(recipient)??searchUsers(recipient,0,20).data.find(u=>u.id===recipient||u.email.toLowerCase()===recipient.toLowerCase());
+  const previewUser = testUser;
   const profile={...previewUser?.attributes,first_name:previewUser?.firstName,user_id:previewUser?.id,language:options.locale??previewUser?.attributes.language,...options.customUser,...(campaign.channel==="sms"?{message_name:selectedVariant.name,message_api_id:selectedVariant.id,dispatch_id:uid("dispatch")}:{} )};
   const values=objectValue(campaign.config.channelValues);
-  const message:Record<string,unknown>=campaign.channel==="email"?prepareEmailMessage(campaign,previewUser?.id??"","test",options.customUser):campaign.channel==="line"?{messages:compileLineMessages(campaign,profile)}:campaign.channel==="sms"?compileSms(campaign,profile,url=>shortenMessageLink(url,id,previewUser?.id??"test_user"),smsWorkspaceVariables(String(campaign.config?.workspaceId??'local'),profile,id)):campaign.channel==="push"?compilePush(campaign,profile):campaign.channel==="content"?compileContentCard(campaign,profile):campaign.channel==="banner"?{html:values.editorMode==="html"?values.html:creativeHtml((values.rows??[]) as CreativeRow[])}:{title:campaign.subject,body:campaign.body,settings:values};
-  const actualRecipient=campaign.channel==="line"?String(previewUser?.attributes.native_line_id??recipient):recipient;
+  const emailOverrides = { ...options.customUser, ...(options.locale ? { language: options.locale } : {}) };
+  const message:Record<string,unknown>=campaign.channel==="email"?prepareEmailMessage(campaign,previewUser?.id??"","test",emailOverrides,randomEmailTest?"":undefined):campaign.channel==="line"?{messages:compileLineMessages(campaign,profile)}:campaign.channel==="sms"?compileSms(campaign,profile,url=>shortenMessageLink(url,id,previewUser?.id??"test_user"),smsWorkspaceVariables(String(campaign.config?.workspaceId??'local'),profile,id)):campaign.channel==="push"?compilePush(campaign,profile):campaign.channel==="content"?compileContentCard(campaign,profile):campaign.channel==="banner"?{html:values.editorMode==="html"?values.html:creativeHtml((values.rows??[]) as CreativeRow[])}:{title:campaign.subject,body:campaign.body,settings:values};
+  const actualRecipient = campaign.channel === "email" && targetUser?.email ? targetUser.email : campaign.channel === "line" ? String(previewUser?.attributes.native_line_id ?? recipient) : recipient;
   const delivery=await dispatchPreparedMessage(campaign,actualRecipient,message,true);
   db().prepare("INSERT INTO message_events VALUES (?, ?, ?, ?, ?, ?, ?)").run(uid("evt"),id,campaign.channel,previewUser?.id??"test_user",delivery.mode==="preview"?"test_prepared":delivery.status,timestamp,JSON.stringify({test:true,recipient,variantId:campaign.config.previewVariantId,simulated:delivery.mode==="preview",message,delivery}));
   audit("campaign",id,"test_processed",{recipient,status:delivery.status});
@@ -1717,7 +1796,7 @@ export function prepareInAppTest(input: unknown) {
   if (!Array.isArray(value.recipients) || !value.recipients.length || value.recipients.length > 20 || value.recipients.some(item => typeof item !== "string" || !item.trim() || item.length > 254)) throw new Error("Provide between 1 and 20 test recipients.");
   if (value.profile !== undefined && (!value.profile || typeof value.profile !== "object" || Array.isArray(value.profile) || JSON.stringify(value.profile).length > 20000)) throw new Error("Invalid preview profile.");
   const tests = [...new Set(value.recipients as string[])].map(recipient => {
-    const user = getUser(recipient) ?? searchUsers(recipient, 0, 20).data.find(item => item.email.toLowerCase() === recipient.toLowerCase());
+    const user = workspacePreviewUser(String(campaign.config.workspaceId ?? "local"), recipient);
     const profile = value.override ? value.profile as Record<string, unknown> ?? {} : user ? { ...user.attributes, user_id: user.id, first_name: user.firstName, email: user.email, country: user.country } : {};
     return { recipient, userId: user?.id ?? "custom_test_user", variant: prepareInAppPreview(value.variant, profile) };
   });
@@ -1773,7 +1852,8 @@ export function prepareWhatsAppTest(input: unknown) {
   if (!value.config || typeof value.config !== "object" || Array.isArray(value.config) || JSON.stringify(value.config).length > 200000) throw new Error("Invalid WhatsApp configuration.");
   const config = value.config as Record<string, unknown>;
   if (typeof config.subscriptionGroupId !== "string" || !config.subscriptionGroupId) throw new Error("Select an active WhatsApp subscription group.");
-  subscriptionGroupForChannel(config.subscriptionGroupId, "whatsapp",String(canvasId?getCanvas(canvasId)?.workspaceId??'local':getCampaign(campaignId!)?.config.workspaceId??'local'));
+  const workspaceId = String(canvasId ? getCanvas(canvasId)?.workspaceId ?? "local" : getCampaign(campaignId!)?.config.workspaceId ?? "local");
+  subscriptionGroupForChannel(config.subscriptionGroupId, "whatsapp", workspaceId);
   if (!Array.isArray(config.whatsappVariants) || !config.whatsappVariants.length) throw new Error("Configure a WhatsApp message variant.");
   const variant = normalizeWhatsAppVariants({ config }).find(item => item.id === value.variantId) ?? (value.variantId === undefined ? normalizeWhatsAppVariants({ config })[0] : undefined);
   if (!variant) throw new Error("Message variant not found.");
@@ -1782,8 +1862,9 @@ export function prepareWhatsAppTest(input: unknown) {
   if (!Array.isArray(value.recipients) || !value.recipients.length || value.recipients.length > 20 || value.recipients.some(recipient => typeof recipient !== "string" || !recipient.trim() || recipient.length > 254)) throw new Error("Provide between 1 and 20 test recipients.");
   if (value.profile !== undefined && (!value.profile || typeof value.profile !== "object" || Array.isArray(value.profile) || JSON.stringify(value.profile).length > 20000)) throw new Error("Invalid preview user attributes.");
   const tests = [...new Set(value.recipients as string[])].map(recipient => {
-    const user = getUser(recipient) ?? searchUsers(recipient, 0, 1).data.find(item => item.email.toLowerCase() === recipient.toLowerCase());
-    const profile = value.override ? value.profile as Record<string, unknown> : user ? { ...user.attributes, first_name: user.firstName, email_address: user.email, country: user.country, user_id: user.id } : {};
+    const user = workspacePreviewUser(workspaceId, recipient);
+    const attributes = value.override ? objectValue(value.profile) : user ? { ...user.attributes, first_name: user.firstName, email_address: user.email, country: user.country, user_id: user.id } : {};
+    const profile = { ...attributes, ...(typeof value.locale === "string" && value.locale.trim() ? { language: value.locale.trim() } : {}) };
     return { recipient, conversationEligibility: whatsAppResponseEligibility(variant.mode, user ? latestWhatsAppInbound(user.attributes, listResources("user-events").filter(event => event.data.userId === user.id)) : undefined), ...prepareWhatsAppMessage(variant, customWhatsAppTemplates({ config }), profile ?? {}) };
   });
   const timestamp = now();
@@ -1913,6 +1994,9 @@ function updateResourceRecord(id: string, input: { name?: string; status?: strin
   if (existing.type === "global-control-group") throw new Error("Use the versioned Global Control Group endpoint.");
   if (existing.type === "email-preferences") throw new Error("Use the versioned email-preferences endpoint to change workspace settings.");
   if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== existing.updatedAt) throw new Error("Resource changed in another tab. Reload before saving.");
+  if (existing.type === "landing-pages" && existing.status === "Published" && input.data && !objectValue(input.data.published).slug) {
+    input = { ...input, data: { ...input.data, published: publishedLandingData(existing) } };
+  }
   if (workspaceModules[existing.type]) {
     validateModule(existing.type, { name: input.name ?? existing.name, status: input.status ?? existing.status, data: input.data ?? existing.data }, existing);
     assertModuleUnique(existing.type, input.data ?? existing.data, id);
@@ -3092,8 +3176,73 @@ export function reportOverview(range = "30") {
   return { delivered: counts.delivered ?? 0, opened: counts.opened ?? 0, clicked: counts.clicked ?? 0, suppressed: counts.suppressed ?? 0, unreachable: counts.unreachable ?? 0, deferred: counts.deferred ?? 0, frequency_capped: counts.frequency_capped ?? 0, channels, campaigns: campaignRows, series: runs.reverse().map(run => ({ date: run.created_at, delivered: run.delivered_count })) };
 }
 
-export function activityLog(limit = 50) {
-  return db().prepare(`SELECT e.*, COALESCE(c.name, r.name) AS campaign_name FROM message_events e LEFT JOIN campaigns c ON c.id = e.campaign_id LEFT JOIN resources r ON r.id = e.campaign_id ORDER BY e.created_at DESC LIMIT ?`).all(limit) as Record<string, unknown>[];
+const messageEventSource = "CASE WHEN r.type = 'canvas' THEN 'canvas' WHEN r.type = 'banners' THEN 'banner' WHEN c.id IS NOT NULL THEN 'campaign' END";
+const messageEventFrom = "FROM message_events e LEFT JOIN campaigns c ON c.id = e.campaign_id LEFT JOIN resources r ON r.id = e.campaign_id";
+const messageEventScope = "COALESCE(json_extract(c.config_json,'$.workspaceId'),json_extract(r.data_json,'$.workspaceId'),json_extract(e.data_json,'$.workspaceId'),'local') = ?";
+const messageEventSelect = `SELECT e.*, COALESCE(c.name, r.name) AS campaign_name, ${messageEventSource} AS source ${messageEventFrom}`;
+const messageEventOutcome = "CASE WHEN substr(e.event_type,1,5) = 'test_' THEN substr(e.event_type,6) ELSE e.event_type END";
+
+export function activityLog(limit = 50, workspaceId?: string) {
+  const scope = workspaceId === undefined ? "" : `WHERE ${messageEventScope}`;
+  const args = workspaceId === undefined ? [limit] : [workspaceId, limit];
+  return db().prepare(`${messageEventSelect} ${scope} ORDER BY e.created_at DESC, e.id DESC LIMIT ?`).all(...args) as Record<string, unknown>[];
+}
+
+export function queryWorkspaceMessageEvents(workspaceId: string, params: URLSearchParams) {
+  const conn = db();
+  const clauses = [messageEventScope];
+  const args: Array<string | number> = [workspaceId];
+  const rowsOnly = params.get("view") === "rows";
+  let snapshot: number | null = null;
+  if (rowsOnly) {
+    const requested = Number(params.get("snapshot") ?? NaN);
+    snapshot = Number.isSafeInteger(requested) && requested >= 0 ? requested
+      : (conn.prepare("SELECT COALESCE(max(rowid), 0) AS id FROM message_events").get() as { id: number }).id;
+    clauses.push("e.rowid <= ?");
+    args.push(snapshot);
+  }
+  const mode = "CASE WHEN substr(e.event_type,1,5) = 'test_' OR json_type(e.data_json,'$.test') = 'true' THEN 'Test' WHEN json_type(e.data_json,'$.simulated') = 'true' THEN 'Simulated' ELSE 'Live' END";
+  const filters = {
+    source: `${messageEventSource} = ?`, channel: "e.channel = ?", environment: `${mode} = ?`,
+    from: "e.created_at >= ?", before: "e.created_at < ?", ownerId: "e.campaign_id = ?", userId: "e.user_id = ?",
+    runId: "json_extract(e.data_json,'$.canvasRunId') = ?",
+  };
+  for (const [name, condition] of Object.entries(filters)) {
+    const value = params.get(name);
+    if (!value || ((name === "source" || name === "channel") && value === "All") || (name === "environment" && value === "All activity")) continue;
+    clauses.push(condition);
+    args.push(value);
+  }
+  const query = params.get("q")?.trim().toLowerCase();
+  if (query) {
+    clauses.push(`instr(lower(concat_ws(' ', COALESCE(c.name,r.name), e.campaign_id, e.user_id, e.id, json_extract(e.data_json,'$.nodeId'), json_extract(e.data_json,'$.canvasRunId'))), ?) > 0`);
+    args.push(query);
+  }
+  const where = `WHERE ${clauses.join(" AND ")}`;
+  const type = params.get("type");
+  const hasType = Boolean(type && type !== "All");
+  const rowWhere = hasType ? `${where} AND ${messageEventOutcome} = ?` : where;
+  const rowArgs = hasType ? [...args, type!] : args;
+  const pagination = (name: string, fallback: number, min: number, max: number) => {
+    const value = Number(params.get(name) ?? fallback);
+    return Number.isSafeInteger(value) ? Math.min(max, Math.max(min, value)) : fallback;
+  };
+  const limit = pagination("limit", 50, 1, 500);
+  const offset = pagination("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+  const items = conn.prepare(`${messageEventSelect} ${rowWhere} ORDER BY e.created_at DESC, e.id DESC LIMIT ? OFFSET ?`)
+    .all(...rowArgs, limit + 1, offset);
+  const page = { data: items.slice(0, limit), nextOffset: items.length > limit ? offset + limit : null, snapshot };
+  if (rowsOnly) return { ...page, counts: {}, types: [], channels: [] };
+  const counts = conn.prepare(`SELECT ${messageEventOutcome} AS outcome, count(*) AS total ${messageEventFrom} ${where} GROUP BY outcome`)
+    .all(...args) as Array<{ outcome: string; total: number }>;
+  const facets = conn.prepare(`SELECT DISTINCT e.channel, ${messageEventOutcome} AS outcome ${messageEventFrom} WHERE ${messageEventScope}`)
+    .all(workspaceId) as Array<{ channel: string; outcome: string }>;
+  return {
+    ...page,
+    counts: Object.fromEntries(counts.map(row => [row.outcome, row.total])),
+    types: [...new Set(facets.map(row => row.outcome))].sort(),
+    channels: [...new Set(facets.map(row => row.channel))].sort(),
+  };
 }
 
 export function audienceUserMessageHistory(userId:string,workspaceId='local') {
@@ -3181,7 +3330,11 @@ export function smsWorkspaceVariables(workspaceId:string,profile:Record<string,u
  const preferenceLinks:Record<string,string>={},preferenceUser=getUser(String(profile.user_id??''));
  if(preferenceUser&&String(preferenceUser.attributes.workspaceId??preferenceUser.attributes.workspace_id??'local')===workspaceId)for(const center of listPreferenceCenters(workspaceId).filter(row=>row.status==='Active'&&row.publishedVersion!==null)){const link=createPreferenceCenterLink(center.id,preferenceUser.id);if(link)preferenceLinks[center.id]=`${messagePublicOrigin()}/preferences/${center.id}?${new URLSearchParams({user:preferenceUser.id,token:link.token})}`;}
  const sms={...objectValue(profile.sms),subscribed_state:Object.fromEntries(scopedSubscriptionIds(workspaceId).map(id=>[id,getAudienceUserSubscriptionState(id,preferenceUser&&String(preferenceUser.attributes.workspaceId??preferenceUser.attributes.workspace_id??'local')===workspaceId?preferenceUser.id:'')]))};
- return{content_blocks:Object.fromEntries(scoped('content-blocks').map(row=>[row.name,String(row.data.content??'')])),__catalogs:catalogItems,__catalogSelections:selections,campaign:campaign&&String(campaign.config.workspaceId??'local')===workspaceId?{name:campaign.name,api_id:campaign.id,message_name:profile.message_name??profile.variant_name,message_api_id:profile.message_api_id??profile.variant_api_id,dispatch_id:profile.dispatch_id}:{},canvas:canvas&&canvas.workspaceId===workspaceId?{name:canvas.name,api_id:canvas.id}:{},canvas_entry_properties:objectValue(profile.canvas_entry_properties),canvas_context:objectValue(profile.canvas_context),sms,whats_app:objectValue(profile.whats_app??profile.whatsapp),whatsapp:objectValue(profile.whats_app??profile.whatsapp),event_properties:objectValue(profile.event_properties),api_trigger_properties:objectValue(profile.api_trigger_properties),most_recently_used_device:objectValue(profile.most_recently_used_device),preference_center:preferenceLinks,landing_page:Object.fromEntries(scoped('landing-pages').filter(row=>row.status==='Published'&&typeof row.data.slug==='string').map(row=>[row.id,typeof row.data.url==='string'&&/^https:\/\//i.test(row.data.url)?row.data.url:`${messagePublicOrigin()}/pages/${encodeURIComponent(String(row.data.slug))}`]))};
+ const landingPages = scoped("landing-pages").flatMap(row => {
+   const published = publishedLandingData(row);
+   return typeof published?.slug === "string" ? [[row.id, typeof published.url === "string" && /^https:\/\//i.test(published.url) ? published.url : `${messagePublicOrigin()}/pages/${encodeURIComponent(published.slug)}`]] : [];
+ });
+ return{content_blocks:Object.fromEntries(scoped('content-blocks').map(row=>[row.name,String(row.data.content??'')])),__catalogs:catalogItems,__catalogSelections:selections,campaign:campaign&&String(campaign.config.workspaceId??'local')===workspaceId?{name:campaign.name,api_id:campaign.id,message_name:profile.message_name??profile.variant_name,message_api_id:profile.message_api_id??profile.variant_api_id,dispatch_id:profile.dispatch_id}:{},canvas:canvas&&canvas.workspaceId===workspaceId?{name:canvas.name,api_id:canvas.id}:{},canvas_entry_properties:objectValue(profile.canvas_entry_properties),canvas_context:objectValue(profile.canvas_context),sms,whats_app:objectValue(profile.whats_app??profile.whatsapp),whatsapp:objectValue(profile.whats_app??profile.whatsapp),event_properties:objectValue(profile.event_properties),api_trigger_properties:objectValue(profile.api_trigger_properties),most_recently_used_device:objectValue(profile.most_recently_used_device),preference_center:preferenceLinks,landing_page:Object.fromEntries(landingPages)};
 }
 function scopedSubscriptionIds(workspaceId:string){return listSubscriptionGroups().filter(group=>group.status!=='Archived'&&group.channel==='SMS'&&audienceSubscriptionGroupWorkspace(group.id)===workspaceId).map(group=>group.id);}
 export function emailWorkspaceLiquid(workspaceId?:string): WorkspaceLiquid {
@@ -3192,7 +3345,8 @@ export function emailWorkspaceLiquid(workspaceId?:string): WorkspaceLiquid {
 
 function assertModuleUnique(type: string, data: Record<string, unknown>, id?: string) {
   const key = ({ "feature-flags": "flagId", "landing-pages": "slug", "localization-settings": "code", "banner-placements": "placementId", "user-management": "email", products: "productId" } as Record<string, string>)[type];
-  if (key && listResources(type).some(row => row.id !== id && String(row.data[key]).toLowerCase() === String(data[key]).toLowerCase())) throw new Error(`${key} must be unique in this workspace.`);
+  const workspaceScoped = type === "feature-flags" || type === "banner-placements";
+  if (key && listResources(type).some(row => row.id !== id && (!workspaceScoped || String(row.data.workspaceId ?? "local") === String(data.workspaceId ?? "local")) && (String(row.data[key]).toLowerCase() === String(data[key]).toLowerCase() || type === "landing-pages" && publishedLandingData(row)?.slug === data.slug))) throw new Error(`${key} must be unique in this workspace.`);
 }
 
 /** User-data operations used by ingestion, transformations and public forms. */
@@ -3300,7 +3454,20 @@ export function workspaceTransaction<T>(action: () => T): T {
 }
 
 export function workspaceAudit(limit = 100) { return db().prepare("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?").all(Math.min(10000, Math.max(1, limit))) as Array<{ id: string; entity_type: string; entity_id: string; action: string; created_at: string; detail_json: string }>; }
-export function workspaceEventRows(limit = 10000) { return activityLog(Math.min(10000, limit)); }
+export function workspaceEventRows(limit = 10000, workspaceId?: string) { return activityLog(Math.min(10000, limit), workspaceId); }
+export function calendarMessageMetrics() {
+  const rows = db().prepare(`SELECT campaign_id, event_type, count(*) AS count FROM message_events
+    WHERE event_type IN ('delivered','failed','conversion') AND COALESCE(json_extract(data_json,'$.test'),0) != 1
+    GROUP BY campaign_id,event_type`).all() as Array<{ campaign_id: string; event_type: string; count: number }>;
+  const metrics = new Map<string, { delivered: number; failed: number; conversions: number }>();
+  for (const row of rows) {
+    const totals = metrics.get(row.campaign_id) ?? { delivered: 0, failed: 0, conversions: 0 };
+    const metric = row.event_type === "conversion" ? "conversions" : row.event_type === "failed" ? "failed" : "delivered";
+    totals[metric] = row.count;
+    metrics.set(row.campaign_id, totals);
+  }
+  return metrics;
+}
 export function workspaceUsage() { const conn = db(); const count = (table: string) => (conn.prepare(`SELECT count(*) AS count FROM ${table}`).get() as { count: number }).count; return { users: count("users"), campaigns: count("campaigns"), events: count("message_events"), resources: count("resources"), canvasRuns: count("canvas_runs"), customEvents: listResources("user-events").length }; }
 export function canvasStorageHealth(){
  const result=db().prepare('PRAGMA quick_check(1)').get() as Record<string,unknown>;
@@ -3348,13 +3515,14 @@ export function getFrequencyCappingSnapshot(workspaceId='local'){return frequenc
 export function saveFrequencyCapping(input:unknown,expectedUpdatedAt:unknown,workspaceId='local'){return workspaceTransaction(()=>{const result=saveFrequencySettings(db(),input,expectedUpdatedAt,workspaceId);audit('workspace',workspaceId,'frequency_capping_updated',{rules:result.settings.rules.length});return result;});}
 export function reserveFrequencyDispatch(context:FrequencyDispatch){return reserveDispatch(db(),context);}
 export function finishFrequencyDispatch(context:FrequencyDispatch,sent:boolean){return finishDispatch(db(),context,sent);}
-export function prepareEmailMessage(message: { id?: string; subject?: string; body?: string; config?: Record<string, unknown> }, userId: string, kind: "campaign" | "test" | "seed", custom?: Record<string, unknown>) {
+export function prepareEmailMessage(message: { id?: string; subject?: string; body?: string; config?: Record<string, unknown> }, userId: string, kind: "campaign" | "test" | "seed", custom?: Record<string, unknown>, linkUserId = userId) {
   const user = getUser(userId); const profile = { ...user?.attributes, user_id: user?.id, subscribed: user?.subscribed, first_name: user?.firstName, email: user?.email, country: user?.country, ...custom };
   const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
   const base = (process.env.BRAZE_PUBLIC_URL ?? (deploymentHost ? `https://${deploymentHost}` : "http://localhost:3100")).replace(/\/$/, "");
   const trackingScope={nodeId:message.config?.canvasNodeId??message.config?.nodeId,test:kind==='test',seed:kind==='seed'};
-  const unsubscribe = createResource({ type: "email-subscription-token", name: "Email subscription link", data: { userId, campaignId: message.id,...trackingScope, action: "unsubscribe", expiresAt: Date.now() + 30 * 86400000 } });
-  const optIn = createResource({ type: "email-subscription-token", name: "Email opt-in link", data: { userId, action: "optIn", expiresAt: Date.now() + 30 * 86400000 } });
+  const subscriptionIdentity = { userId: linkUserId, previewOnly: kind === "test" && !linkUserId, expiresAt: Date.now() + 30 * 86400000 };
+  const unsubscribe = createResource({ type: "email-subscription-token", name: "Email subscription link", data: { ...subscriptionIdentity, campaignId: message.id, ...trackingScope, action: "unsubscribe" } });
+  const optIn = createResource({ type: "email-subscription-token", name: "Email opt-in link", data: { ...subscriptionIdentity, action: "optIn" } });
   const unsubscribeUrl = `${base}/email/subscription/${unsubscribe.id}`, optInUrl = `${base}/email/subscription/${optIn.id}`;
   const preferences = getEmailPreferences().data;
   const workspaceId=String(message.config?.workspaceId??(user?userProfileWorkspace(user):'local'));
@@ -3373,11 +3541,11 @@ export function prepareEmailMessage(message: { id?: string; subject?: string; bo
     }
   }
   const attachments=((message.config?.emailAttachments??[]) as Array<{name:string;url:string;mime?:string;content?:string;size?:number}>).map(file=>{const id=/^\/api\/message-assets\/([^/?]+)$/.exec(file.url)?.[1],asset=id?getResource(id):null;return asset?.type==="message-assets"?{...file,mime:String(asset.data.mime),size:Number(asset.data.size),content:String(asset.data.base64)}:file;});
-  if(String(message.body).includes("nps_url")){const token=createResource({type:"nps-token",name:"NPS response",data:{campaignId:message.id,userId,expiresAt:Date.now()+30*86400000}});Object.assign(profile,{nps_url:`${base}/api/messages/nps?token=${token.id}`});}
+  if(String(message.body).includes("nps_url")){const token=createResource({type:"nps-token",name:"NPS response",data:{campaignId:message.id,userId:linkUserId,expiresAt:Date.now()+30*86400000}});Object.assign(profile,{nps_url:`${base}/api/messages/nps?token=${token.id}`});}
   return compileWorkspaceEmail(message, preferences, { profile, kind, attachments, unsubscribeUrl, optInUrl, pixelUrl: `${base}/api/email-tracking/${unsubscribe.id}?event=opened`, render: source => resolveLiquidPreview(source, { ...profile, unsubscribe_url: unsubscribeUrl, unsubscribe_link: unsubscribeUrl, optin_url: optInUrl, opt_in_url: optInUrl }, "en", workspace, true), trackLink: (url, alias) => {
     const existing = listResources("link-aliases").find(row => row.name === alias && row.status === "Active" && row.data.campaignId === message.id);
     if (!existing) return url;
-    const token = createResource({ type: "email-tracking-token", name: alias, data: { userId, campaignId: existing.data.campaignId,...trackingScope, alias, url, expiresAt: Date.now() + 30 * 86400000 } });
+    const token = createResource({ type: "email-tracking-token", name: alias, data: { userId: linkUserId, campaignId: existing.data.campaignId,...trackingScope, alias, url, expiresAt: Date.now() + 30 * 86400000 } });
     return `${base}/api/email-tracking/${token.id}?event=clicked`;
   } });
 }

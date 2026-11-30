@@ -52,7 +52,8 @@ export default function CanvasWhatsAppComposer({ config, patch, canvasId, nodeId
   const [languageDialog, setLanguageDialog] = useState(false);
   const [languages, setLanguages] = useState<string[]>([]);
   const fieldRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
-  useEffect(() => { const c = new AbortController(); void fetch("/api/subscription-groups?status=Active", {signal:c.signal}).then(r=>r.json()).then(r=>setGroups((r.data ?? []).filter((g:Group)=>g.channel === "WhatsApp"))).catch(()=>{}); return ()=>c.abort(); }, []);
+  const workspaceId = String(config.workspaceId ?? "local");
+  useEffect(() => { const c = new AbortController(); void fetch(`/api/subscription-groups?${new URLSearchParams({ status: "Active", channel: "WhatsApp", workspaceId })}`, {signal:c.signal}).then(r=>r.json()).then(r=>setGroups((r.data ?? []).filter((g:Group)=>g.channel === "WhatsApp"))).catch(()=>{}); return ()=>c.abort(); }, [workspaceId]);
   const saveVariants = (next: WhatsAppVariant[], extra: Config = {}) => patch({ ...extra, whatsappVariants: next, message: renderWhatsAppVariant(next[0], templates) });
   const change = (values: Partial<WhatsAppVariant>) => saveVariants(variants.map((v,i)=>i===selected ? {...v,...values}:v));
   const selectTemplate = (id: string) => { const t=getWhatsAppTemplate(id,templates); saveVariants(variants.map((v,i)=>i===selected ? {...v, mode:"template",templateId:id,language:t.language,headerType:t.headerType,headerUrl:"",variables:t.variables.map(item=>({...item,value:""})),buttonUrl:t.button.url??""}:v),{whatsappSetupStage:"edit"}); setTab("compose"); };

@@ -1,6 +1,7 @@
 import type { MessageDraft } from "./campaign-shared.ts";
 import { resolveCampaignTiming, triggerEventName } from "./campaign-form-model.ts";
 import { scheduleTriggers,type InAppTrigger } from "./in-app-schedule.ts";
+import { monthlyOccurrenceDate } from "./content-calendar-model.ts";
 function zonedParts(date:Date,zone:string){const values=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(date).map(p=>[p.type,p.value]));return{year:Number(values.year),month:Number(values.month),day:Number(values.day),hour:Number(values.hour),minute:Number(values.minute),second:Number(values.second)};}
 export function zonedDateTime(date:string,time:string,zone="UTC"){
  const [year,month,day]=date.split("-").map(Number),[hour,minute]=time.split(":").map(Number),target=Date.UTC(year,month-1,day,hour,minute);let value=target;
@@ -14,10 +15,16 @@ export function nextScheduledTime(campaign:MessageDraft,from=new Date(),profile:
  const today=zonedParts(from,validZone),date=String(d.startDate??`${today.year}-${String(today.month).padStart(2,"0")}-${String(today.day).padStart(2,"0")}`),bestHour=profile.best_send_hour,hasBestHour=bestHour!==undefined&&bestHour!==null&&Number.isFinite(Number(bestHour))&&Number(bestHour)>=0&&Number(bestHour)<=23,hour=timing==="intelligent"&&hasBestHour?Number(bestHour):null,time=hour!==null?`${String(Math.floor(hour)).padStart(2,"0")}:00`:String(timing==="intelligent"&&d.intelligentFallback==="custom"?d.intelligentFallbackTime??"10:00":timing==="intelligent"?d.intelligentPopularTime??d.sendTime??"10:00":d.sendTime??"10:00");
  let result=zonedDateTime(date,time,validZone);const frequency=String(d.frequency??"One time");
  if(frequency==="One time")return result<from&&!nextOccurrence?from:result;
+ if (frequency === "Monthly" && result <= from) {
+  const anchorDay = Number(date.slice(8));
+  const occurrence = (month: number) => zonedDateTime(new Date(monthlyOccurrenceDate(today.year, month, anchorDay)).toISOString().slice(0, 10), time, validZone);
+  result = occurrence(today.month - 1);
+  return result > from ? result : occurrence(today.month);
+ }
  for(let n=0;n<370;n++){
   const p=zonedParts(result,validZone),dayOfWeek=new Date(Date.UTC(p.year,p.month-1,p.day)).getUTCDay();
   if(result>from&&(!nextOccurrence||result.getTime()>from.getTime())&&(frequency!=="Weekly"||dayOfWeek===Number(d.weekday??1)))return result;
-  const nextDate=new Date(Date.UTC(p.year,p.month-1,p.day+(frequency==="Monthly"?0:1)));if(frequency==="Monthly")nextDate.setUTCMonth(nextDate.getUTCMonth()+1);
+  const nextDate=new Date(Date.UTC(p.year,p.month-1,p.day+1));
   result=zonedDateTime(nextDate.toISOString().slice(0,10),time,validZone);
  }
  throw new Error("Could not determine the next scheduled time.");

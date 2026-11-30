@@ -1,7 +1,7 @@
 export type WebhookMethod = "POST" | "GET" | "PUT" | "DELETE";
 export type WebhookBodyType = "json" | "text";
 export type WebhookHeader = { id: string; key: string; value: string };
-export type WebhookJsonPair = { id: string; key: string; value: string };
+export type WebhookJsonPair = { id: string; key: string; value: string; kind?: "string" | "json" };
 export type WebhookVariant = {
   id: string;
   name: string;
@@ -10,6 +10,7 @@ export type WebhookVariant = {
   method: WebhookMethod;
   bodyType: WebhookBodyType;
   body: string;
+  savedBody?: string;
   jsonPairs: WebhookJsonPair[];
   headers: WebhookHeader[];
   locales: string[];
@@ -68,6 +69,8 @@ export function normalizeWebhookVariants(campaign: WebhookCampaignLike): Webhook
 
 function normalizeVariant(value: Partial<WebhookVariant>, index: number, fallbackBody: string): WebhookVariant {
   const fallback = defaultWebhookVariant(fallbackBody);
+  const body = value.body ?? fallback.body;
+  const bodyPairs = jsonPairsFromBody(value.savedBody ?? body);
   return {
     id: value.id || `var_${index + 1}`,
     name: value.name || `Variant ${index + 1}`,
@@ -75,8 +78,12 @@ function normalizeVariant(value: Partial<WebhookVariant>, index: number, fallbac
     url: value.url ?? "",
     method: isMethod(value.method) ? value.method : "POST",
     bodyType: value.bodyType === "text" ? "text" : "json",
-    body: value.body ?? fallback.body,
-    jsonPairs: Array.isArray(value.jsonPairs) ? value.jsonPairs.map((pair, pairIndex) => ({ id: pair.id || `pair_${pairIndex + 1}`, key: pair.key ?? "", value: pair.value ?? "" })) : jsonPairsFromBody(value.body ?? fallback.body),
+    body,
+    savedBody: typeof value.savedBody === "string" ? value.savedBody : undefined,
+    jsonPairs: Array.isArray(value.jsonPairs) ? value.jsonPairs.map((pair, pairIndex) => ({
+      id: pair.id || `pair_${pairIndex + 1}`, key: pair.key ?? "", value: pair.value ?? "",
+      kind: pair.kind ?? bodyPairs.find(parsed => parsed.key === pair.key && parsed.value === pair.value)?.kind ?? legacyPairKind(pair.value ?? ""),
+    })) : bodyPairs,
     headers: Array.isArray(value.headers) && value.headers.length
       ? value.headers.map((header, headerIndex) => ({ id: header.id || headerId(headerIndex), key: header.key ?? "", value: header.value ?? "" }))
       : fallback.headers,
@@ -90,21 +97,36 @@ function jsonPairsFromBody(body: string): WebhookJsonPair[] {
   try {
     const parsed = JSON.parse(body) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-    return Object.entries(parsed as Record<string, unknown>).map(([key, value], index) => ({ id: `pair_${index + 1}`, key, value: typeof value === "string" ? value : JSON.stringify(value) }));
+    return Object.entries(parsed).map(([key, value], index) => typeof value === "string"
+      ? { id: `pair_${index + 1}`, key, value, kind: "string" }
+      : { id: `pair_${index + 1}`, key, value: JSON.stringify(value), kind: "json" });
   } catch { return []; }
 }
 
-export function webhookJsonBody(pairs: WebhookJsonPair[]) {
-  const output: Record<string, unknown> = {};
-  for (const pair of pairs) {
-    if (!pair.key.trim()) continue;
-    const value = pair.value.trim();
-    if ((value.startsWith("{") && value.endsWith("}")) || (value.startsWith("[") && value.endsWith("]"))) {
-      try { output[pair.key] = JSON.parse(value); continue; } catch {}
-    }
-    output[pair.key] = pair.value;
+function legacyPairKind(value: string): "string" | "json" {
+  if (/^[\[{]/.test(value.trim())) {
+    try { JSON.parse(value); return "json"; } catch {}
   }
+  return "string";
+}
+
+export function webhookJsonBody(pairs: WebhookJsonPair[]) {
+  const output = Object.fromEntries(pairs.filter(pair => pair.key.trim()).map(pair => {
+    const raw = pair.value.trim();
+    if ((pair.kind ?? legacyPairKind(raw)) === "json") {
+      try { return [pair.key, JSON.parse(raw)]; } catch {}
+    }
+    return [pair.key, pair.value];
+  }));
   return JSON.stringify(output, null, 2);
+}
+
+export function changeWebhookMethod(variant: WebhookVariant, method: WebhookMethod): Partial<WebhookVariant> {
+  if (method === variant.method) return {};
+  if (method === "GET") return { method, body: "", savedBody: variant.body };
+  if (variant.method !== "GET") return { method };
+  const body = variant.savedBody ?? (variant.body || (variant.bodyType === "json" && variant.jsonPairs.length ? webhookJsonBody(variant.jsonPairs) : ""));
+  return { method, body, savedBody: undefined };
 }
 
 function isMethod(value: unknown): value is WebhookMethod {
@@ -124,13 +146,29 @@ export function renderWebhookText(input: string, context: Record<string, unknown
   });
 }
 
-export function validateWebhookVariant(variant: WebhookVariant, context: Record<string, unknown> = webhookPreviewUser): string[] {
+export function renderWebhookBody(variant: WebhookVariant, context: Record<string, unknown>, locale = "en") {
+  if (variant.method === "GET") return "";
+  const render = (value: string) => renderWebhookText(value, context, locale, variant.translations);
+  if (variant.bodyType !== "json" || !variant.body.trim()) return render(variant.body);
+  let authored: unknown;
+  try { authored = JSON.parse(variant.body); }
+  catch { return render(variant.body); }
+  const personalize = (value: unknown): unknown => {
+    if (typeof value === "string") return render(value);
+    if (Array.isArray(value)) return value.map(personalize);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [render(key), personalize(child)]));
+    return value;
+  };
+  return JSON.stringify(personalize(authored), null, 2);
+}
+
+export function validateWebhookVariant(variant: WebhookVariant, context: Record<string, unknown> = webhookPreviewUser, locale = "en"): string[] {
   const issues: string[] = [];
   if (!variant.url.trim()) issues.push(`${variant.name}: Enter a webhook URL.`);
   const missingDefaults = [...`${variant.url}\n${variant.body}\n${variant.headers.map(header => header.value).join("\n")}`.matchAll(/{{\s*((?:custom_attribute\.)?\$\{[^}]+\})[\s\S]*?}}/g)]
     .filter(match => !match[0].includes("default"));
   if (missingDefaults.length) issues.push(`${variant.name}: Add a default value to every personalized Liquid variable.`);
-  const renderedUrl = renderWebhookText(variant.url, context, "en", variant.translations);
+  const renderedUrl = renderWebhookText(variant.url, context, locale, variant.translations);
   try {
     const parsed = new URL(renderedUrl);
     if (!['http:', 'https:'].includes(parsed.protocol)) issues.push(`${variant.name}: Webhook URL must use HTTP or HTTPS.`);
@@ -148,13 +186,27 @@ export function validateWebhookVariant(variant: WebhookVariant, context: Record<
     if (/[\r\n]/.test(header.value)) issues.push(`${variant.name}: Header “${key}” contains an invalid line break.`);
   }
   if (variant.method === "GET" && variant.body.trim()) issues.push(`${variant.name}: GET webhooks cannot include a request body.`);
-  if (variant.bodyType === "json" && variant.body.trim() && variant.method !== "GET") {
-    try { JSON.parse(renderWebhookText(variant.body, context, "en", variant.translations)); }
-    catch { issues.push(`${variant.name}: Request body must be valid JSON after personalization.`); }
+  if (variant.bodyType === "json" && variant.method !== "GET") {
+    for (const { key, kind, value } of variant.jsonPairs) {
+      if (!key.trim() || kind !== "json") continue;
+      try { JSON.parse(value); }
+      catch { issues.push(`${variant.name}: “${key}” needs a valid JSON value.`); }
+    }
+    if (variant.body.trim()) {
+      try { JSON.parse(renderWebhookBody(variant, context, locale)); }
+      catch { issues.push(`${variant.name}: Request body must be valid JSON after personalization.`); }
+    }
   }
   return [...new Set(issues)];
 }
 
 export function redactHeaders(headers: WebhookHeader[]) {
   return headers.map(header => ({ ...header, value: /authorization|token|secret|api[-_]?key/i.test(header.key) ? "••••••••" : header.value }));
+}
+
+export function formatWebhookRequestPreview(variant: WebhookVariant, context: Record<string, unknown>, locale: string) {
+  const render = (value: string) => renderWebhookText(value, context, locale, variant.translations);
+  const headers = redactHeaders(variant.headers.filter(header => header.key.trim())).map(header => `${header.key}: ${render(header.value)}`);
+  const body = renderWebhookBody(variant, context, locale);
+  return [`${variant.method} ${render(variant.url) || "[missing URL]"}`, ...headers].join("\n") + (body ? `\n\n${body}` : "");
 }

@@ -4,6 +4,7 @@ import type {CanvasWizardConfig} from './canvas-wizard-model.ts';
 import {canvasPropertyGroupsMatch,canvasOptimizerComponents,canvasOptimizerIssues} from './canvas-builder-model.ts';
 import {compareAudienceValue} from './audience-rule-model.ts';
 import {canvasRecommendedEvents} from './canvas-action-model.ts';
+import {monthlyOccurrenceDate} from './content-calendar-model.ts';
 
 /** Normalized, scoped facts supplied by the store; this module never reads or writes profiles. */
 export type CanvasRuntimeEvent={
@@ -133,8 +134,7 @@ export function canvasNextEntryAt(entry:CanvasWizardConfig['entry'],after:string
   const anchor=new Date(start),local=wallDate(cursor,formatter),localDay=Date.UTC(local.year,local.month-1,local.day),monthly=entry.frequency==='Monthly',stride=entry.frequency==='Weekly'?7:1;
   let index=entry.frequency==='Once'?0:monthly?Math.max(0,(local.year-anchor.getUTCFullYear())*12+local.month-1-anchor.getUTCMonth()-1):Math.max(0,Math.floor((localDay-start)/(stride*dayMs))-1);
   for(let attempts=0;attempts<5;attempts++,index++){
-   let date=start+index*stride*dayMs;
-   if(monthly){const month=new Date(Date.UTC(anchor.getUTCFullYear(),anchor.getUTCMonth()+index,1)),lastDay=new Date(Date.UTC(month.getUTCFullYear(),month.getUTCMonth()+1,0)).getUTCDate();date=Date.UTC(month.getUTCFullYear(),month.getUTCMonth(),Math.min(anchor.getUTCDate(),lastDay));}
+   const date=monthly?monthlyOccurrenceDate(anchor.getUTCFullYear(),anchor.getUTCMonth()+index,anchor.getUTCDate()):start+index*stride*dayMs;
    const instant=localEntryInstant(date,entry.startTime,formatter);
    if(instant===null)return null;
    if(instant>cursor)return instant<=end?new Date(instant).toISOString():null;

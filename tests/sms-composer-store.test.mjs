@@ -99,6 +99,15 @@ test('Campaign message attributes and dispatch IDs reach the compiled SMS test',
  const result=await sms.sendSmsComposerTest({...request,snapshot:{...snapshot,variantId:'message-one',variantName:'Welcome variant',message:'{{campaign.${message_name}}} {{campaign.${message_api_id}}} {{campaign.${dispatch_id}}}'}});assert.equal(result.tests[0].message,'Welcome variant message-one '+result.id);
 });
 
+test('a random SMS preview uses the selected profile and keeps the explicit delivery number', async () => {
+  const recipient = '+12025550101';
+  const snapshot = { ...campaign, body: 'Hi {{${first_name}}}', config: { ...campaign.config, channelValues: { appendStop: false } } };
+  const result = await store.sendTestCampaign(campaign.id, { mode: 'random', previewUserId: 'sms_user_b', recipient, snapshot });
+  assert.equal(result.recipient, recipient);
+  assert.equal(result.message.message, 'Hi Bea');
+  await assert.rejects(store.sendTestCampaign(campaign.id, { mode: 'random', previewUserId: 'sms_other', recipient, snapshot }), /preview user from this workspace/);
+});
+
 test('preference-center and landing-page Liquid point to real published routes with scoped tokens',async()=>{
  const model=await import('../lib/preference-center-model.ts'),config=model.newPreferenceComposerConfig('sms-workspace');config.editorReady=true;const center=store.createPreferenceCenter({name:'SMS published preferences',groupIds:[],config});store.publishPreferenceCenter(center.id,center.version);
  const page=store.createResource({type:'landing-pages',name:'SMS published landing',status:'Published',data:{workspaceId:'sms-workspace',slug:'sms-published-landing',title:'SMS landing',html:'<p>Published</p>',buttonLabel:'Submit',published:{html:'<p>Published</p>',buttonLabel:'Submit'}}});

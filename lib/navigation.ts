@@ -61,5 +61,6 @@ export function pageFromPath(pathname: string) {
 }
 
 export function pageKeyForDrawerItem(label: string) {
+  if (label === "Messaging Observability") return "messaging-diagnostics";
   return label.toLowerCase().replace(/[\s/]+/g, "-");
 }

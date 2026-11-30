@@ -63,3 +63,15 @@ export function emailAttachmentIssue(file: { name: string; size?: number; conten
   if (!file.content && !/^https:\/\//i.test(file.url ?? '') && !/^\/api\/message-assets\//.test(file.url ?? '')) return 'Use an HTTPS attachment URL or upload a file.';
   return '';
 }
+
+export function localizedEmailField(fallback: string, translations: unknown, locale: unknown): string {
+  const values = translations && typeof translations === "object" && !Array.isArray(translations) ? translations as Record<string, unknown> : {};
+  const normalized = String(locale ?? "en").trim().replaceAll("_", "-").toLowerCase();
+  const base = normalized.split("-")[0];
+  for (const candidate of [normalized, base, ...(base === "zh" ? ["zh-cn"] : [])]) {
+    const key = Object.keys(values).find(key => key.toLowerCase().replaceAll("_", "-") === candidate);
+    const value = key === undefined ? undefined : values[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return fallback;
+}

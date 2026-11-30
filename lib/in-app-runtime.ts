@@ -3,6 +3,7 @@ import { Liquid } from "liquidjs";
 import sanitizeHtml from "sanitize-html";
 import { brazeLiquidSource, renderBrazeLiquid,registerBrazeRuntimeTags } from "./email-liquid.ts";
 import { validateInAppVariant, type InAppVariant } from "./in-app-model.ts";
+import { surveyHelperText } from "./in-app-survey.ts";
 
 export function validateInAppSnapshot(value: unknown): asserts value is InAppVariant {
   const issues = validateInAppVariant(value);
@@ -10,6 +11,10 @@ export function validateInAppSnapshot(value: unknown): asserts value is InAppVar
   const variant = value as InAppVariant;
   const engine = registerBrazeRuntimeTags(new Liquid({ strictFilters: true }));
   const strings = [variant.accessibilityLanguageLiquid ?? variant.accessibilityLanguage, variant.global.closeAccessibleName, variant.global.backgroundImageUrl, variant.customHtml ?? "", ...(variant.keyValuePairs ?? []).flatMap(pair => [pair.key, pair.value]), ...variant.pages.flatMap(page => [page.title, page.body, page.imageUrl, page.styleOverrides?.closeAccessibleName ?? "", page.styleOverrides?.backgroundImageUrl ?? "", ...(page.buttons ?? []).flatMap(button => [button.text, button.href, button.eventName ?? "", button.attributeName ?? "", button.attributeValue ?? ""]), ...page.extraBlocks.flatMap(block => [block.text, block.src ?? ""])])];
+  if (variant.editorMode === "survey" && variant.survey) {
+    const { survey } = variant;
+    strings.push(survey.title, survey.body, survey.helperText, survey.submitLabel, survey.confirmationTitle, survey.confirmationBody, ...survey.choices.map(choice => choice.label));
+  }
   if (variant.traditional) strings.push(variant.traditional.emailPlaceholder, variant.traditional.termsText, variant.traditional.termsUrl, ...[variant.traditional.bodyAction, ...variant.pages.flatMap(page => page.buttons ?? [])].flatMap(button => [button.text, button.href, button.eventName ?? "", button.attributeName ?? "", button.attributeValue ?? ""]));
   for(const button of [...variant.pages.flatMap(page=>page.buttons??[]),...(variant.traditional?[variant.traditional.bodyAction]:[])]) for(const action of Object.values(button.platformActions??{}))if(action)strings.push(action.href,action.eventName??"",action.attributeName??"",action.attributeValue??"");
   for (const text of strings) engine.parse(brazeLiquidSource(text));
@@ -45,6 +50,10 @@ export function prepareInAppPreview(value: unknown, profile: Record<string, unkn
     variant.traditional = { ...config, emailPlaceholder: render(config.emailPlaceholder), termsText: render(config.termsText), termsUrl: render(config.termsUrl), bodyAction: { ...action, text: render(action.text), href: render(action.href), eventName: action.eventName === undefined ? undefined : render(action.eventName), attributeName: action.attributeName === undefined ? undefined : render(action.attributeName), attributeValue: action.attributeValue === undefined ? undefined : render(action.attributeValue) } };
   }
   if (variant.customHtml) variant.customHtml = cleanHtml(render(variant.customHtml));
+  if (variant.editorMode === "survey" && variant.survey) {
+    const { survey } = variant;
+    variant.survey = { ...survey, title: render(survey.title), body: render(survey.body), helperText: render(surveyHelperText(survey)), submitLabel: render(survey.submitLabel), confirmationTitle: render(survey.confirmationTitle), confirmationBody: render(survey.confirmationBody), choices: survey.choices.map(choice => ({ ...choice, label: render(choice.label) })) };
+  }
   const renderedIssues = validateInAppVariant(variant);
   if (renderedIssues.length) throw new Error(renderedIssues.join(" "));
   return variant;

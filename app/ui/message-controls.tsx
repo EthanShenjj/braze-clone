@@ -9,10 +9,12 @@ import { resolveLiquidPreview, type PreviewUser } from "@/lib/email-editor-model
 import { variantsFor } from "@/lib/in-app-model";
 import { TraditionalPreview } from "./in-app-traditional";
 import { InAppPreview } from "./in-app-message";
+import { SurveyPreview } from "./in-app-survey";
 import { lineMessagesFor } from "@/lib/line-model";
+import { formatWebhookRequestPreview, normalizeWebhookVariants, webhookPreviewUser } from "@/lib/webhook-model";
 import styles from "./campaign-editors.module.css";
 
-export type TestRequest = { recipient?: string; variantId?: string };
+export type TestRequest = { recipient?: string; variantId?: string; customUser?: Record<string, unknown>; locale?: string };
 export type MessageEditorProps = { draft: MessageDraft; update: (patch: Partial<MessageDraft>) => void; openTest?: (request?: TestRequest) => void };
 export function MessageField({ label, children, help }: { label: string; children: ReactNode; help?: string }) { return <label className={styles.field}><span>{label}</span>{children}{help && <small>{help}</small>}</label>; }
 export function useSubscriptionGroups(channel: string) {
@@ -49,6 +51,7 @@ export function NativeMessagePreview({ draft, profile = {first_name:"Sofia",lang
   if (draft.channel === "email") return <iframe title="Email message preview" className={styles.frame} sandbox="" srcDoc={text(draft.body)} style={{ minHeight:360,width:device === "mobile" ? "min(100%, 375px)":"100%" }}/>;
   if (draft.channel === "banner") return <iframe title="Banner message preview" className={styles.frame} sandbox="" srcDoc={text(v.editorMode === "html" ? v.html : Array.isArray(v.rows) ? creativeHtml(v.rows as CreativeRow[], { width:Number(v.width)||720,background:String(v.background ?? "#fff"),dismissible:v.dismissible===true }) : creativeHtml([{ id:"legacy",background:"#f1ecf8",padding:20,cells:[[{id:"title",type:"Title",text:String(draft.subject??"")},{id:"body",type:"Text",text:String(draft.body??"")}]] }]))}/>;
   if (draft.channel === "iam") return <PreparedInAppPreview draft={draft} profile={user}/>;
+  if (draft.channel === "webhook") return <pre className={styles.bubble}>{formatWebhookRequestPreview(normalizeWebhookVariants(draft)[0], { ...webhookPreviewUser, ...user }, user.language ?? "en")}</pre>;
   if (draft.channel === "sms") { let message; try { message=compileSms({...draft,config:{...draft.config,channelValues:{...v,linkShortening:false}}},user); } catch(e) { return <p className={styles.error}>{e instanceof Error?e.message:"Invalid SMS"}</p>; } return <div className={styles.phone}><div className={styles.bubble}>{message.mediaUrl && <><img src={message.mediaUrl} alt="Message media"/><br/></>}{message.richCard?.title && <b>{message.richCard.title}</b>}{message.richCard?.description && <p>{message.richCard.description}</p>}{message.message}{message.richCard?.buttons.map((b,i)=><div key={i}>{b.label}</div>)}</div>{message.cards?.map((c,i)=><div className={styles.bubble} key={i}>{c.mediaUrl&&<img src={c.mediaUrl} alt=""/>}<b>{c.title}</b><p>{c.description}</p></div>)}<small>{message.metrics.characters} characters · {message.metrics.segments} segments · {message.metrics.encoding}</small></div>; }
   if (draft.channel === "content") { let card;try {card=compileContentCard(draft,user);}catch(e){return <p className={styles.error}>{e instanceof Error?e.message:"Invalid card"}</p>;}return <article className={styles.card} lang={card.accessibilityLanguage}>{card.pinned&&<small>📌 Pinned</small>}{card.imageUrl&&<img src={card.imageUrl} alt={card.alt}/>}<div className={styles.row}>{card.type==="Classic"&&Boolean(v.iconUrl)&&<img width={50} src={text(v.iconUrl)} alt=""/>}{card.type!=="Image only"&&<div><h3>{card.title}</h3><p>{card.description}</p></div>}</div>{card.linkText&&<span>{card.linkText}</span>}</article>; }
   if (draft.channel === "line") return <div className={styles.phone}>{lineMessagesFor(draft).map((m,i)=><div className={styles.bubble} key={i}>{m.type==="Text"?text(m.text):m.type==="Image"||m.type==="Rich message"?<img src={text(m.imageUrl)} alt={m.altText??""}/>:m.type==="Carousel"?m.cards?.map((c,j)=><article key={j}>{c.imageUrl&&<img src={text(c.imageUrl)} alt=""/>}<b>{text(c.title)}</b><p>{text(c.description)}</p>{c.actions?.map((a,k)=><p key={k}>{a.label}</p>)}</article>):<FlexPreview source={m.flexJson??"{}"} render={text}/>}</div>)}</div>;
@@ -64,5 +67,6 @@ function PreparedInAppPreview({draft,profile}:{draft:MessageDraft;profile:Record
   if(error)return <p className={styles.error}>{error}</p>;
   if(prepared?.key!==key)return <p role="status">Preparing personalized preview…</p>;
   const variant=prepared.variant;
+  if (variant.editorMode === "survey" && variant.survey) return <SurveyPreview key={key} survey={variant.survey}/>;
   return variant.customCode?<iframe className={styles.frame} title="In-app HTML preview" sandbox="" srcDoc={variant.customHtml}/>:variant.editorMode==="traditional"?<TraditionalPreview variant={variant}/>:<InAppPreview page={variant.pages[0]} global={variant.global} device="phonePortrait"/>;
 }

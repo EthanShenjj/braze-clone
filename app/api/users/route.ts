@@ -4,7 +4,7 @@ export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  return Response.json(searchUsers(params.get("q") ?? "", Number(params.get("start") ?? 0), Number(params.get("limit") ?? 20)));
+  return Response.json(searchUsers(params.get("q") ?? "", Number(params.get("start") ?? 0), Number(params.get("limit") ?? 20), params.get("workspaceId") ?? undefined));
 }
 
 export async function POST(request: Request) {

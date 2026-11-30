@@ -45,7 +45,8 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
   const [tab, setTab] = useState("compose");
   const [groups, setGroups] = useState<Array<{ id: string; name: string; channel: string; businessAccountName?: string }>>([]);
   const [layout, setLayout] = useState<WhatsAppResponseLayout | null>(null);
-  useEffect(() => { const controller = new AbortController(); void fetch("/api/subscription-groups?status=Active", { signal: controller.signal }).then(response => response.json()).then(result => setGroups((result.data ?? []).filter((group: { channel: string }) => group.channel === "WhatsApp"))).catch(() => {}); return () => controller.abort(); }, []);
+  const workspaceId = String(draft.config?.workspaceId ?? "local");
+  useEffect(() => { const controller = new AbortController(); void fetch(`/api/subscription-groups?${new URLSearchParams({ status: "Active", channel: "WhatsApp", workspaceId })}`, { signal: controller.signal }).then(response => response.json()).then(result => setGroups((result.data ?? []).filter((group: { channel: string }) => group.channel === "WhatsApp"))).catch(() => {}); return () => controller.abort(); }, [workspaceId]);
   const active = variants[selected] ?? variants[0];
   const stage = whatsAppComposeStage(draft, active);
 
@@ -108,7 +109,7 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
     <section className={styles.sendingIdentity}><label>Subscription Group<select aria-label="WhatsApp subscription group" value={String(draft.config?.subscriptionGroupId??"")} onChange={event=>{const group=groups.find(item=>item.id===event.target.value);update({config:{...draft.config,subscriptionGroupId:group?.id,whatsappVariants:variants.map(variant=>({...variant,subscriptionGroup:group?.name??""}))}});}}><option value="">Select a subscription group</option>{groups.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}</select></label>{stage!=="subscription"&&<div><span>WhatsApp business account</span><p>{accountName}</p></div>}</section>
     {(stage==="type"||stage==="layout")&&<><section className={styles.typeSelection}><h3>Message type</h3><div className={styles.modeCards} role="radiogroup" aria-label="Message type">{[{mode:"template" as const,label:"WhatsApp Template Message",help:"Required to start a business-initiated conversation. Pre-selected Liquid variables and media can be added to approved templates."},{mode:"response" as const,label:"Response Message",help:"Compose responses to user messages within a 24-hour window with images, Liquid variables, and quick replies."}].map(item=><button type="button" role="radio" aria-checked={stage!=="type"&&active.mode===item.mode} className={stage!=="type"&&active.mode===item.mode?styles.selectedMode:""} onClick={()=>selectType(item.mode)} key={item.mode}><span className={styles.radioDot}/><span><b>{item.label}</b><small>{item.help}</small></span></button>)}</div></section>{stage==="layout"&&<section className={styles.layoutSelection}><h3>Select a Response Message layout</h3><div className={styles.layoutGrid} role="radiogroup" aria-label="Response Message layout">{responseLayouts.map(item=>{const Icon=item.icon;return <button type="button" role="radio" aria-checked={layout===item.value} className={layout===item.value?styles.selectedLayout:""} onClick={()=>setLayout(item.value)} key={item.value}><Icon size={28}/><b>{item.value==="carousel"&&<em>New</em>}{item.label}</b><small>{item.help}</small></button>;})}</div><div className={styles.layoutFooter}><button type="button" className="primary" disabled={!layout} onClick={()=>patchActive({responseLayout:layout!,responseLayoutChosen:true})}>Select layout</button></div></section>}</>}
     {stage==="editor"&&<><div className={styles.typeControl}><label>{active.mode==="response"?"Response Message layout":"Message type"}{active.mode==="response"?<select aria-label="Response Message layout" value={active.responseLayout} onChange={event=>patchActive({responseLayout:event.target.value as WhatsAppResponseLayout,responseLayoutChosen:true})}>{responseLayouts.map(item=><option key={item.value} value={item.value}>{item.label.replace(" Message","")}</option>)}</select>:<p>WhatsApp Template Message</p>}</label><button type="button" className="secondary" onClick={()=>saveVariants(variants,selected,customTemplates,"type")}>Change message type</button></div>{active.mode==="response"&&<p className={styles.responseRule}>Response messages can only be sent in response to a user message within a 24 hour window.</p>}
-    <div className={styles.composer}><WhatsAppPreview variant={active} templates={customTemplates}/><div className={styles.formColumn}><nav className={styles.composerTabs} aria-label="WhatsApp composer sections"><button type="button" aria-pressed={tab==="compose"} onClick={()=>setTab("compose")}>Compose</button><button type="button" aria-pressed={tab==="test"} onClick={()=>setTab("test")}>Test</button></nav>{tab==="compose"?(active.mode==="template"?templateComposer():<ResponseComposer key={active.id} variant={active} patch={patchActive}/>):<><WhatsAppTest draft={draft} variant={active} canvasId={canvasId} nodeId={nodeId}/><details className={styles.connectionTools}><summary>Connection and template tools</summary><p>{providerConfigured?"Meta template management is configured.":"Meta template management is not configured."}</p><label>Saved business account reference<input value={active.businessAccount} onChange={event=>patchActive({businessAccount:event.target.value})}/></label><button type="button" className="secondary" onClick={async()=>{setSyncError("");try{const response=await fetch("/api/whatsapp/templates"),payload=await response.json();if(!response.ok)throw new Error(payload.error);update({config:{...draft.config,whatsappCustomTemplates:payload.templates,channelValues:{...channelValues,lastTemplateSync:payload.syncedAt}}});notify(`${payload.templates.length} templates synchronized from Meta.`);}catch(error){setSyncError(error instanceof Error?error.message:"Synchronization failed.");}}}><RefreshCw size={15}/> Sync templates</button>{syncError&&<p role="alert">{syncError}</p>}{templateComposer(true)}</details></>}</div></div></>}
+    <div className={styles.composer}><WhatsAppPreview key={active.id + ":" + active.responseLayout} variant={active} templates={customTemplates}/><div className={styles.formColumn}><nav className={styles.composerTabs} aria-label="WhatsApp composer sections"><button type="button" aria-pressed={tab==="compose"} onClick={()=>setTab("compose")}>Compose</button><button type="button" aria-pressed={tab==="test"} onClick={()=>setTab("test")}>Test</button></nav>{tab==="compose"?(active.mode==="template"?templateComposer():<ResponseComposer key={active.id} variant={active} patch={patchActive}/>):<><WhatsAppTest draft={draft} variant={active} canvasId={canvasId} nodeId={nodeId}/><details className={styles.connectionTools}><summary>Connection and template tools</summary><p>{providerConfigured?"Meta template management is configured.":"Meta template management is not configured."}</p><label>Saved business account reference<input value={active.businessAccount} onChange={event=>patchActive({businessAccount:event.target.value})}/></label><button type="button" className="secondary" onClick={async()=>{setSyncError("");try{const response=await fetch("/api/whatsapp/templates"),payload=await response.json();if(!response.ok)throw new Error(payload.error);update({config:{...draft.config,whatsappCustomTemplates:payload.templates,channelValues:{...channelValues,lastTemplateSync:payload.syncedAt}}});notify(`${payload.templates.length} templates synchronized from Meta.`);}catch(error){setSyncError(error instanceof Error?error.message:"Synchronization failed.");}}}><RefreshCw size={15}/> Sync templates</button>{syncError&&<p role="alert">{syncError}</p>}{templateComposer(true)}</details></>}</div></div></>}
   </div>;
 }
 
@@ -185,8 +186,23 @@ function ResponseComposer({ variant, patch }: { variant: WhatsAppVariant; patch:
     {variant.responseLayout === "media" && <div className={styles.twoColumns}><label>Media type<select value={variant.responseMediaType} onChange={event => patch({ responseMediaType: event.target.value as WhatsAppVariant["responseMediaType"] })}><option value="image">Image</option><option value="video">Video</option><option value="document">Document</option><option value="audio">Audio</option></select></label><label>Media URL<input value={variant.responseMediaUrl} onChange={event => patch({ responseMediaUrl: event.target.value })} placeholder="https://..."/></label></div>}
     {variant.responseLayout === "cta" && <div className={styles.twoColumns}><label>Button text<input value={variant.responseButtonText} onChange={event => patch({ responseButtonText: event.target.value })}/></label><label>Destination URL<input value={variant.responseButtonUrl} onChange={event => patch({ responseButtonUrl: event.target.value })}/></label></div>}
     {variant.responseLayout === "quick_reply" && <EditableOptions title="Quick replies" help="Up to 3 options" values={variant.quickReplies} limit={3} onChange={quickReplies => patch({ quickReplies })}/>} 
-    {variant.responseLayout === "list" && <EditableOptions title="List options" help="Up to 10 options" values={variant.listOptions} limit={10} onChange={listOptions => patch({ listOptions })}/>} 
-    {variant.responseLayout!=="text"&&<><label>Header text<input value={variant.responseHeaderText} maxLength={60} onChange={e=>patch({responseHeaderText:e.target.value})}/></label><label>Footer<input value={variant.responseFooter} maxLength={60} onChange={e=>patch({responseFooter:e.target.value})}/></label></>}
+    {variant.responseLayout === "list" && <><label>List button label<input maxLength={20} value={variant.responseButtonText} onChange={event => patch({ responseButtonText: event.target.value })}/></label><EditableOptions title="List options" help="Up to 10 options" values={variant.listOptions} limit={10} onChange={listOptions => patch({ listOptions })}/></>}
+    {variant.responseLayout === "quick_reply" && <div className={styles.twoColumns}>
+      <label>Header type<select value={variant.responseHeaderType} onChange={e => {
+        const responseHeaderType = e.target.value as WhatsAppVariant["responseHeaderType"];
+        patch({ responseHeaderType, responseMediaType: responseHeaderType === "media" && variant.responseMediaType === "audio" ? "image" : variant.responseMediaType });
+      }}>
+        <option value="none">None</option><option value="text">Text</option><option value="media">Media</option>
+      </select></label>
+      {variant.responseHeaderType === "media" && <>
+        <label>Header media type<select value={variant.responseMediaType} onChange={e => patch({ responseMediaType: e.target.value as WhatsAppVariant["responseMediaType"] })}>
+          <option value="image">Image</option><option value="video">Video</option><option value="document">Document</option>
+        </select></label>
+        <label>Header media URL<input type="url" value={variant.responseMediaUrl} onChange={e => patch({ responseMediaUrl: e.target.value })} placeholder="https://…"/></label>
+      </>}
+    </div>}
+    {(["list", "cta", "flow"].includes(variant.responseLayout) || variant.responseLayout === "quick_reply" && variant.responseHeaderType === "text") && <label>Header text<input value={variant.responseHeaderText} maxLength={60} onChange={e=>patch({responseHeaderText:e.target.value})}/></label>}
+    {variant.responseLayout !== "text" && <label>Footer<input value={variant.responseFooter} maxLength={60} onChange={e=>patch({responseFooter:e.target.value})}/></label>}
     {variant.responseLayout==="text"&&<div className={styles.linkOptions}><h3>URL preview</h3><label><input type="checkbox" checked={variant.urlPreview===true} onChange={e=>patch({urlPreview:e.target.checked})}/> Include a preview of the URL in the message</label></div>}<div className={styles.linkOptions}><h3>Link options</h3><label><input type="checkbox" checked={variant.clickTracking} onChange={e=>patch({clickTracking:e.target.checked})}/> Click Tracking</label><p>Track clicks on links included in your message.</p></div>
     {variant.responseLayout === "carousel" && <><div className={styles.twoColumns}><label>Card media type<select value={variant.carouselMediaType} onChange={e=>patch({carouselMediaType:e.target.value as "image"|"video"})}><option>image</option><option>video</option></select></label><label>Card button type<select value={variant.carouselButtonType} onChange={e=>patch({carouselButtonType:e.target.value as "website"|"quick_reply"})}><option value="website">Website</option><option value="quick_reply">Quick reply</option></select></label></div>{variant.carouselCards.map((card,i)=><fieldset key={card.id}><legend>Card {i+1}</legend><label>Media URL<input value={card.mediaUrl} onChange={e=>patch({carouselCards:variant.carouselCards.map((c,j)=>i===j?{...c,mediaUrl:e.target.value}:c)})}/></label><label>Card body<textarea maxLength={160} value={card.body} onChange={e=>patch({carouselCards:variant.carouselCards.map((c,j)=>i===j?{...c,body:e.target.value}:c)})}/></label>{card.buttons.map((b,j)=><div key={j}><label>Button text<input maxLength={20} value={b.label} onChange={e=>patch({carouselCards:variant.carouselCards.map((c,k)=>i===k?{...c,buttons:c.buttons.map((a,n)=>j===n?{...a,label:e.target.value}:a)}:c)})}/></label>{variant.carouselButtonType==="website"&&<label>Button URL<input value={b.url} onChange={e=>patch({carouselCards:variant.carouselCards.map((c,k)=>i===k?{...c,buttons:c.buttons.map((a,n)=>j===n?{...a,url:e.target.value}:a)}:c)})}/></label>}<button type="button" className={styles.textButton} onClick={()=>patch({carouselCards:variant.carouselCards.map((c,k)=>i===k?{...c,buttons:c.buttons.filter((_,n)=>j!==n)}:c)})}>Remove button</button></div>)}<button className={styles.textButton} disabled={card.buttons.length>=(variant.carouselButtonType==="website"?1:2)} onClick={()=>patch({carouselCards:variant.carouselCards.map((c,j)=>i===j?{...c,buttons:[...c.buttons,{label:"Open",url:"https://"}]}:c)})}>+ Add button</button><button className={styles.textButton} onClick={()=>patch({carouselCards:variant.carouselCards.filter((_,j)=>i!==j)})}>Remove card</button></fieldset>)}<button className={styles.textButton} disabled={variant.carouselCards.length>=10} onClick={()=>patch({carouselCards:[...variant.carouselCards,{id:crypto.randomUUID(),body:"",mediaUrl:"",buttons:[{label:"Open",url:"https://"}]}]})}>+ Add card</button></>}
     {variant.responseLayout === "flow" && <><label>Published Flow ID<input value={variant.flowId??""} onChange={e=>patch({flowId:e.target.value})}/></label><label>Flow button label<input value={variant.flowCta??"Open"} maxLength={20} onChange={e=>patch({flowCta:e.target.value})}/></label><label>Flow token<input value={variant.flowToken??""} onChange={e=>patch({flowToken:e.target.value})}/></label><label>Opening screen<input value={variant.flowScreen??""} onChange={e=>patch({flowScreen:e.target.value})}/></label></>}
@@ -198,20 +214,66 @@ function EditableOptions({ title, help, values, limit, onChange }: { title: stri
   return <div className={styles.optionsEditor}><div className={styles.contentLabel}><span><List size={16}/> {title}</span><small>{help}</small></div>{values.map((value, index) => <div key={index}><span>{index + 1}</span><input aria-label={`${title} option ${index + 1}`} maxLength={title === "Quick replies" ? 20 : 24} value={value} onChange={event => onChange(values.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}/><button type="button" aria-label={`Remove ${title} option ${index + 1}`} disabled={values.length === 1} onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}><Trash2 size={14}/></button></div>)}<button type="button" className={styles.textButton} disabled={values.length >= limit} onClick={() => onChange([...values, `Option ${values.length + 1}`])}><Plus size={14}/> Add option</button></div>;
 }
 
-function WhatsAppPreview({ variant, templates = [] }: { variant: WhatsAppVariant; templates?: WhatsAppTemplate[] }) {
+export function WhatsAppPreview({ variant, templates = [], profile }: { variant: WhatsAppVariant; templates?: WhatsAppTemplate[]; profile?: Record<string, unknown> }) {
+  const [listOpen, setListOpen] = useState(false);
+  const [reply, setReply] = useState("");
   const template = getWhatsAppTemplate(variant.templateId, templates);
-  const message = useMemo(() => { try { return prepareWhatsAppMessage(variant, templates, { language: variant.language??"en" }).message; } catch { return renderWhatsAppVariant(variant, templates); } }, [variant, templates]);
-  const buttons = variant.mode === "template" ? [template.button.label] : variant.responseLayout === "quick_reply" ? variant.quickReplies : variant.responseLayout === "list" ? ["View options"] : variant.responseLayout === "cta" ? [variant.responseButtonText] : [];
-  return <aside className={styles.previewColumn} aria-label="WhatsApp message preview"><h3 className={styles.sourcePreviewTitle}>Preview</h3><div className={styles.sourcePreview}><div className={styles.placeholderBubble} aria-hidden="true"/><article className={styles.bubble}>
-          {variant.mode === "template" && template.headerType === "image" && <div className={styles.mediaPreview}>{variant.headerUrl ? <><ImageIcon size={30}/><span>Header image</span><small>{variant.headerUrl.replace(/^https?:\/\//, "").slice(0, 32)}</small></> : <><ImageIcon size={30}/><span>Add a header image</span></>}</div>}
-          {variant.mode === "response" && variant.responseLayout === "media" && <div className={styles.mediaPreview}>{variant.responseMediaType === "video" ? <Video size={30}/> : variant.responseMediaType === "document" ? <FileText size={30}/> : <ImageIcon size={30}/>}<span>{variant.responseMediaType} attachment</span></div>}
-          {variant.mode === "template" && template.headerType === "text" && <b>{template.headerText}</b>}<p>{message}</p>
-          {variant.mode === "template" && template.footer && <small className={styles.footerText}>{template.footer}</small>}
-          <time>8:21 AM</time>
-          {buttons.filter(Boolean).map(button => <button type="button" key={button}>{variant.responseLayout === "list" ? <List size={14}/> : <Link2 size={14}/>} {button}</button>)}
-          {variant.mode === "response" && variant.responseLayout === "list" && <div className={styles.listPreview}>{variant.listOptions.slice(0, 3).map(item => <span key={item}>{item}</span>)}</div>}
-        </article>
-  </div></aside>;
+  const prepared = useMemo(() => {
+    try { return prepareWhatsAppMessage(variant, templates, { language: variant.language ?? "en", ...profile }); }
+    catch { return null; }
+  }, [variant, templates, profile]);
+  const message = prepared?.message ?? renderWhatsAppVariant(variant, templates);
+  const response = variant.mode === "response";
+  const layout = response ? variant.responseLayout : "template";
+  const mediaUrl = prepared?.mediaUrl ?? (response ? variant.responseMediaUrl : variant.headerUrl);
+  const mediaType = response ? variant.responseMediaType : "image";
+  const showMedia = layout === "media" || layout === "quick_reply" && variant.responseHeaderType === "media" || layout === "template" && template.headerType === "image";
+  const header = prepared?.headerText ?? (response ? ["list", "cta", "flow"].includes(layout) || layout === "quick_reply" && variant.responseHeaderType === "text" ? variant.responseHeaderText : "" : template.headerText);
+  const footer = prepared?.footer ?? (response ? variant.responseFooter : template.footer);
+  const buttons = prepared?.buttons ?? (response
+    ? (layout === "quick_reply" ? variant.quickReplies.map(label => ({ label, type: "quick_reply" })) : layout === "cta" ? [{ label: variant.responseButtonText, type: "website" }] : [])
+    : (template.buttons ?? [template.button]));
+  const listSections = prepared?.listSections ?? variant.listSections;
+  const listOptions = prepared?.listOptions ?? variant.listOptions;
+  const carousel = prepared?.carouselCards ?? variant.carouselCards;
+  return <aside className={styles.previewColumn} aria-label="WhatsApp message preview">
+    <h3 className={styles.sourcePreviewTitle}>Preview</h3>
+    <div className={styles.sourcePreview}><div className={styles.placeholderBubble} aria-hidden="true"/>
+      <article className={styles.bubble}>
+        {showMedia && <WhatsAppPreviewMedia key={mediaUrl} url={mediaUrl} type={mediaType}/>}
+        {header && <b>{header}</b>}
+        <p>{message}</p>
+        {footer && <small className={styles.footerText}>{footer}</small>}
+        {buttons.filter(button => button.label).map((button, index) => <button type="button" key={index} onClick={() => setReply(button.label)}>{button.type === "quick_reply" ? <MessageCircle size={14}/> : <Link2 size={14}/>} {button.label}</button>)}
+        {layout === "list" && <>
+          <button type="button" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}><List size={14}/> {prepared?.listButton || variant.responseButtonText || "View options"}</button>
+          {listOpen && <div className={styles.listPreview}>{(listSections.length ? listSections : [{ title: "", rows: listOptions }]).map((section, index) => <div key={index}>
+            {section.title && <b>{section.title}</b>}
+            {section.rows.map((option, optionIndex) => <button key={optionIndex} type="button" onClick={() => { setReply(option); setListOpen(false); }}>{option}</button>)}
+          </div>)}</div>}
+        </>}
+        {layout === "flow" && <button type="button" onClick={() => setReply(prepared?.flow?.cta || variant.flowCta || "Open flow")}><List size={14}/> {prepared?.flow?.cta || variant.flowCta || "Open flow"}</button>}
+        {layout === "product" && <div className={styles.listPreview}>{(prepared?.product?.ids ?? variant.productIds ?? []).map((id, index) => <span key={index}>{id}</span>)}</div>}
+        {layout === "carousel" && <div className={styles.carouselPreview}>{carousel.map((card, index) => <div key={index}>
+          <WhatsAppPreviewMedia key={card.mediaUrl} url={card.mediaUrl} type={variant.carouselMediaType}/>
+          <p>{card.body}</p>
+          {card.buttons.filter(button => button.label).map((button, i) => <button key={i} type="button" onClick={() => setReply(button.label)}>{button.label}</button>)}
+        </div>)}</div>}
+        {reply && <small className={styles.footerText} role="status">Selected: {reply}</small>}
+      </article>
+    </div>
+  </aside>;
+}
+
+function WhatsAppPreviewMedia({ url, type }: { url?: string; type: string }) {
+  const [failed, setFailed] = useState(false);
+  const available = Boolean(url && /^(https:\/\/|\/api\/whatsapp\/media\/[\w-]+$)/i.test(url) && !failed);
+  if (available && type === "image") return <img className={styles.mediaAsset} src={url} alt="WhatsApp attachment" onError={() => setFailed(true)}/>;
+  if (available && type === "video") return <video className={styles.mediaAsset} src={url} controls preload="metadata" aria-label="WhatsApp video" onError={() => setFailed(true)}/>;
+  if (available && type === "audio") return <audio className={styles.mediaAsset} src={url} controls preload="none" aria-label="WhatsApp audio" onError={() => setFailed(true)}/>;
+  return <div className={styles.mediaPreview}>{type === "video" ? <Video size={24}/> : type === "image" ? <ImageIcon size={24}/> : <FileText size={24}/>}
+    {available ? <a href={url} target="_blank" rel="noreferrer">Open attachment</a> : <span>{failed ? "Media unavailable" : `Add ${type} attachment`}</span>}
+  </div>;
 }
 
 function WhatsAppTest({ draft, variant, canvasId, nodeId }: { draft: CampaignLike; variant: WhatsAppVariant; canvasId?: string; nodeId?: string }) {

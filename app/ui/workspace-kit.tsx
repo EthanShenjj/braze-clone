@@ -13,12 +13,13 @@ export async function requestJson<T = Record<string, unknown>>(url: string, opti
   return result as T;
 }
 export function postAction<T = Record<string, unknown>>(module: string, payload: Record<string, unknown>) { return requestJson<T>(`/api/workspace/${module}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); }
-export function useRows(type: string) {
-  const [rows, setRows] = useState<WorkspaceRow[]>([]); const [loading, setLoading] = useState(true); const [error, setError] = useState("");
-  const reload = useCallback(async () => { setLoading(true); setError(""); try { const result = await requestJson<{ data: WorkspaceRow[] }>(`/api/resources/${type}`); setRows(result.data); } catch (e) { setError(e instanceof Error ? e.message : "Unable to load."); } finally { setLoading(false); } }, [type]);
-  useEffect(() => { void reload(); }, [reload]);
+export function useRows(type: string | null, workspaceId?: string) {
+  const endpoint = `/api/resources/${type}${workspaceId ? `?${new URLSearchParams({ workspaceId })}` : ""}`;
+  const [rows, setRows] = useState<WorkspaceRow[]>([]); const [loading, setLoading] = useState(Boolean(type)); const [error, setError] = useState("");
+  const reload = useCallback(async (signal?: AbortSignal) => { if (!type) return; setLoading(true); setError(""); try { const result = await requestJson<{ data: WorkspaceRow[] }>(endpoint, { signal }); if (!signal?.aborted) setRows(result.data); } catch (e) { if (!signal?.aborted) setError(e instanceof Error ? e.message : "Unable to load."); } finally { if (!signal?.aborted) setLoading(false); } }, [type, endpoint]);
+  useEffect(() => { const controller = new AbortController(); void reload(controller.signal); return () => controller.abort(); }, [reload]);
   const save = async (payload: Partial<WorkspaceRow>, existing?: WorkspaceRow) => {
-    const result = await requestJson<WorkspaceRow>(`/api/resources/${type}`, { method: existing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, ...(existing ? { id: existing.id, expectedUpdatedAt: existing.updatedAt } : {}) }) });
+    const result = await requestJson<WorkspaceRow>(endpoint, { method: existing ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, ...(existing ? { id: existing.id, expectedUpdatedAt: existing.updatedAt } : {}) }) });
     await reload(); return result;
   };
   return { rows, reload, save, loading, error };
@@ -31,7 +32,7 @@ export function Notice({ children, error = false }: { children: ReactNode; error
 export function Empty({ children }: { children: ReactNode }) { return <div className={styles.empty}>{children}</div>; }
 export function FormField({ label, help, children }: { label: string; help?: string; children: ReactNode }) { const control = isValidElement<{ "aria-label"?: string }>(children) && ["input", "textarea", "select"].includes(String(children.type)) ? cloneElement(children, { "aria-label": children.props["aria-label"] ?? label }) : children; return <label className={styles.field}><span>{label}</span>{control}{help && <small>{help}</small>}</label>; }
 export function Badge({ children }: { children: ReactNode }) { return <span className={styles.badge}>{children}</span>; }
-export function Tabs({ values, value, onChange }: { values: string[]; value: string; onChange: (v: string) => void }) { return <nav className={styles.tabs} role="tablist">{values.map(tab => <button role="tab" aria-selected={value === tab} className={value === tab ? styles.activeTab : ""} key={tab} onClick={() => onChange(tab)}>{tab}</button>)}</nav>; }
+export function Tabs({ values, value, onChange }: { values: string[]; value: string; onChange: (v: string) => void }) { return <nav className={styles.tabs} role="tablist">{values.map(tab => <button type="button" role="tab" aria-selected={value === tab} className={value === tab ? styles.activeTab : ""} key={tab} onClick={() => onChange(tab)}>{tab}</button>)}</nav>; }
 export function Modal({ title, children, onClose, dirty = false }: { title: string; children: ReactNode; onClose: () => void; dirty?: boolean }) {
   useUnsavedChanges(dirty);
   useEffect(() => { const listener = (e: KeyboardEvent) => { if (e.key === "Escape" && !dirty) requestAppNavigation(onClose); }; window.addEventListener("keydown", listener); return () => window.removeEventListener("keydown", listener); }, [dirty, onClose]);

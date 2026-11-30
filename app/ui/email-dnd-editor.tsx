@@ -4,7 +4,8 @@
 // blocks, per-kind properties, rich text, languages, link management, template
 // gallery and an all-channel preview/test modal.
 
-import { applyGmailPromotion, normalizeGmailPromotion } from "@/lib/email-fidelity-model";
+import { applyGmailPromotion, localizedEmailField, normalizeGmailPromotion } from "@/lib/email-fidelity-model";
+import { emailPreferenceCampaignDefaults, type EmailPreferences } from "@/lib/email-preferences";
 import { GmailPromotionFields, GmailPromotionCode } from "./email-gmail-promotion";
 import sendingStyles from "./braze-sending.module.css";
 import sourceStyles from "./email-source.module.css";
@@ -29,7 +30,8 @@ import {
   resolveLiquidPreview, rowsToPlainText, type EmailBlock, type EmailBlockKind, type EmailEditorLocale, type EmailLink,
   type EmailRow, type EmailStyle, type MenuItem, type PreviewUser, type SocialItem, type WorkspaceLiquid,
 } from "@/lib/email-editor-model";
-import { customWhatsAppTemplates, getWhatsAppTemplate, normalizeWhatsAppVariants, renderWhatsAppVariant } from "@/lib/whatsapp-model";
+import { customWhatsAppTemplates, normalizeWhatsAppVariants } from "@/lib/whatsapp-model";
+import { WhatsAppPreview } from "./whatsapp-editor";
 import { translate, type Locale } from "@/lib/i18n";
 
 export type EmailCampaignLike = { id: string; name: string; subject?: string; body?: string; channel?: string; config?: Record<string, unknown> };
@@ -41,8 +43,8 @@ const className = (...values: (string | false | undefined)[]) => values.filter(B
 type VariantConfig = { id: string; name: string; subject?: string; body?: string; editorMode?: string; rows?: unknown; sending?: Record<string, unknown> };
 
 // Fetches saved Content Blocks and Promotion Code lists so Liquid previews render real workspace data.
-function useWorkspaceLiquid(): WorkspaceLiquid {
-  const [maps, setMaps] = useState<WorkspaceLiquid>({});
+function useWorkspaceLiquid() {
+  const [maps, setMaps] = useState<WorkspaceLiquid & { emailPreferences?: EmailPreferences }>({});
   useEffect(() => {
     void Promise.all([
       fetch("/api/resources/content-blocks").then(r => r.json()).catch(() => ({ data: [] })),
@@ -55,7 +57,7 @@ function useWorkspaceLiquid(): WorkspaceLiquid {
       for (const row of ((codes.data ?? []) as Array<{ name: string; data?: { codes?: unknown } }>)) {
         if (Array.isArray(row.data?.codes)) promotionCodes[row.name] = (row.data.codes as unknown[]).map(code => String(code)).filter(Boolean);
       }
-      setMaps({ contentBlocks, promotionCodes, footer: preferences.data?.pages?.footer?.enabled ? preferences.data.pages.footer.html : "" });
+      setMaps({ contentBlocks, promotionCodes, emailPreferences: preferences.data ?? undefined, footer: preferences.data?.pages?.footer?.enabled ? preferences.data.pages.footer.html : "" });
     });
   }, []);
   return maps;
@@ -1145,15 +1147,19 @@ export function EmailTemplateGallery({ locale, onApply, onClose }: { locale: Loc
 
 // --- Preview & test modal ------------------------------------------------------
 
-export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, initialVariantId, close }: { locale: Locale; draft: EmailCampaignLike; variantIndex?: number; initialRecipient?:string; initialVariantId?:string; close: () => void }) {
+export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, initialVariantId, initialCustomUser, initialLocale, close }: { locale: Locale; draft: EmailCampaignLike; variantIndex?: number; initialRecipient?:string; initialVariantId?:string; initialCustomUser?:Record<string, unknown>; initialLocale?: string; close: () => void }) {
+  const workspaceId = String(draft.config?.workspaceId ?? "local");
   const catalogData = useCatalogWorkspace();
   const workspace = { ...useWorkspaceLiquid(), ...catalogData.workspace };
-  const [mode, setMode] = useState<"random" | "existing" | "custom">("existing");
+  const [mode, setMode] = useState<"random" | "existing" | "custom">(initialCustomUser ? "custom" : "existing");
   const [recipient, setRecipient] = useState(initialRecipient ?? (draft.channel === "sms" || draft.channel === "whatsapp" ? "" : draft.channel === "email" ? "" : "user_1"));
-  const [customUser, setCustomUser] = useState('{\n  "user_id": "custom_1",\n  "email": "custom@example.com",\n  "first_name": "Custom",\n  "language": "en"\n}');
-  const [previewUser, setPreviewUser] = useState<PreviewUser>({ first_name: "Sofia", last_name: "Chen", email: "sofia@example.com", language: "en", country: "US" });
+  const [customUser, setCustomUser] = useState(initialCustomUser ? JSON.stringify(initialCustomUser, null, 2) : '{\n  "user_id": "custom_1",\n  "email": "custom@example.com",\n  "first_name": "Custom",\n  "language": "en"\n}');
+  const [previewUser, setPreviewUser] = useState<PreviewUser>({ first_name: "Sofia", last_name: "Chen", email: "sofia@example.com", language: "en", country: "US", ...initialCustomUser });
+  const [previewLookup, setPreviewLookup] = useState("");
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [randomPreviewId, setRandomPreviewId] = useState("");
   const [variantId, setVariantId] = useState(initialVariantId ?? String(draft.config?.previewVariantId ?? campaignVariants({...draft,channel:draft.channel??"email"})[variantIndex]?.id ?? ""));
-  const [testLocale, setTestLocale] = useState("en");
+  const [testLocale, setTestLocale] = useState(initialLocale ?? "en");
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
   const [dark, setDark] = useState(false);
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -1171,14 +1177,17 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
   const rows = isEmail && selectedEmailDraft.config?.emailEditorEngine !== "grapesjs-mjml" ? variantRows(selectedEmailDraft, selectedIndex) : [];
   const htmlBody = isEmail && selectedEmailDraft.config?.emailEditorMode!=="plain" && !rows.length ? selectedEmailDraft.body ?? "" : "";
   const plainBody = isEmail && selectedEmailDraft.config?.emailEditorMode==="plain" ? selectedEmailDraft.body ?? "" : "";
-  const sendingInfo = (current?.sending ?? selectedEmailDraft.config?.emailSending) as Record<string, unknown> | undefined;
+  const configuredSending = (current?.sending ?? selectedEmailDraft.config?.emailSending ?? {}) as Record<string, unknown>;
+  const workspaceSending = workspace.emailPreferences ? emailPreferenceCampaignDefaults(workspace.emailPreferences).emailSending : undefined;
+  const selectedSender = workspace.emailPreferences?.sending.senders.find(sender => `${sender.localPart}@${sender.domain}`.toLowerCase() === String(configuredSending.fromAddress ?? "").toLowerCase());
+  const sendingInfo: Record<string, unknown> = { ...workspaceSending, ...(selectedSender ? { fromName: selectedSender.displayName } : {}), ...configuredSending };
   const localeAliases: Record<string, string> = { zh: "zh-CN", "zh-cn": "zh-CN", zh_cn: "zh-CN", en_us: "en" };
   const normalizedTestLocale = localeAliases[testLocale.toLowerCase()] ?? testLocale;
   const previewLocale = (emailLocales.some(item => item.code === normalizedTestLocale) ? normalizedTestLocale : "en") as EmailEditorLocale;
-  const subjectTranslations = (sendingInfo?.subjectTranslations ?? {}) as Record<string, string>;
-  const preheaderTranslations = (sendingInfo?.preheaderTranslations ?? {}) as Record<string, string>;
-  const subjectLine = subjectTranslations[normalizedTestLocale] ?? current?.subject ?? selectedEmailDraft.subject ?? "";
-  const preheader = preheaderTranslations[normalizedTestLocale] ?? String(sendingInfo?.preheader ?? "");
+  const previewLanguage = testLocale.trim() || "en";
+  const previewAttributes = { ...previewUser, language: previewLanguage, attributes: { ...(previewUser.attributes as Record<string, unknown> ?? {}), language: previewLanguage } };
+  const subjectLine = localizedEmailField(current?.subject ?? selectedEmailDraft.subject ?? "", sendingInfo.subjectTranslations, previewLanguage);
+  const preheader = localizedEmailField(String(sendingInfo.preheader ?? ""), sendingInfo.preheaderTranslations, previewLanguage);
   const whatsappVariants = isWhatsapp ? normalizeWhatsAppVariants(draft as never) : [];
   const whatsappTemplates = isWhatsapp ? customWhatsAppTemplates(draft) : [];
   const whatsappVariant = whatsappVariants.find(item => item.id === (variantId || current?.id)) ?? whatsappVariants[0];
@@ -1192,24 +1201,66 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
     country: String(user.country ?? ""),
   });
 
-  const pickRandom = async () => {
+  const parseCustomUser = () => {
+    const value: unknown = JSON.parse(customUser);
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Enter a JSON object.");
+    return value as Record<string, unknown>;
+  };
+
+  const loadExisting = async () => {
+    const query = recipient.trim();
+    if (!query) return;
+    setPreviewLookup(""); setPreviewBusy(true);
     try {
-      const response = await fetch("/api/users?limit=1");
-      const payload = await response.json();
-      const user = payload?.data?.[0];
-      if (user) { applyPreviewUser({ ...user, first_name: user.firstName }); setRecipient(user.email ?? user.id); }
-    } catch { /* keep sample user */ }
+      const response = await fetch(`/api/users?${new URLSearchParams({ q: query, limit: "20", workspaceId })}`);
+      if (!response.ok) throw new Error("Unable to load preview user.");
+      const { data } = await response.json();
+      const user = (data as Array<Record<string, unknown>>).find(item => item.id === query || String(item.email ?? "").toLowerCase() === query.toLowerCase());
+      if (!user) throw new Error("No user matches that email or external ID.");
+      applyPreviewUser({ ...((user.attributes ?? {}) as Record<string, unknown>), ...user, user_id: user.id });
+      setPreviewLookup(`Previewing as ${user.email || user.id}.`);
+    } catch (error) {
+      setPreviewLookup(error instanceof Error ? error.message : "Unable to load preview user.");
+    } finally { setPreviewBusy(false); }
+  };
+
+  const pickRandom = async () => {
+    setPreviewBusy(true); setPreviewLookup("");
+    try {
+      const response = await fetch(`/api/users?${new URLSearchParams({ limit: "100", workspaceId })}`);
+      if (!response.ok) throw new Error("Unable to load preview users.");
+      const { data } = await response.json();
+      const available = (data as Array<{ id: string; email?: string; firstName?: string; attributes?: Record<string, unknown>; reachable: boolean }>).filter(item => item.reachable);
+      const candidates = available.filter(item => item.id !== randomPreviewId);
+      const user = candidates[Math.floor(Math.random() * candidates.length)] ?? available[0];
+      if (!user) throw new Error("There are no reachable users in this workspace.");
+      applyPreviewUser({ ...user.attributes, ...user, user_id: user.id });
+      setRandomPreviewId(user.id);
+      if (!isEmail && draft.channel !== "sms") setRecipient(user.email || user.id);
+      setPreviewLookup(`Previewing as ${user.email || user.id}.`);
+    } catch (error) {
+      setPreviewLookup(error instanceof Error ? error.message : "Unable to load preview users.");
+    } finally { setPreviewBusy(false); }
   };
 
   const send = async () => {
-    setState("sending"); setError("");
-    let parsedCustom: Record<string, unknown> = {};
-    if (mode === "custom") { try { parsedCustom = JSON.parse(customUser) as Record<string, unknown>; } catch { setState("error"); setError("Custom user attributes must be valid JSON."); return; } }
-    const response = await fetch(`/api/campaigns/${draft.id}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ recipient, mode, customUser: parsedCustom, variantId: variantId || current?.id, locale: testLocale, snapshot: draft }) });
-    const payload = await response.json().catch(() => ({}));
-    setResult(payload);
-    setError(response.ok ? "" : String(payload.error ?? "The test request failed."));
-    setState(response.ok ? "sent" : "error");
+    setState("sending"); setError(""); setResult(null);
+    try {
+      let parsedCustom: Record<string, unknown> | undefined;
+      if (mode === "custom") {
+        try { parsedCustom = parseCustomUser(); }
+        catch { throw new Error("Custom user attributes must be a valid JSON object."); }
+        applyPreviewUser(parsedCustom);
+      }
+      const response = await fetch(`/api/campaigns/${draft.id}/test`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ recipient, mode, previewUserId: mode === "random" ? randomPreviewId : undefined, customUser: parsedCustom, variantId: variantId || current?.id, locale: previewLanguage, snapshot: draft }) });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(payload.error ?? "The test request failed."));
+      setResult(payload);
+      setState("sent");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The test request failed.");
+      setState("error");
+    }
   };
 
   const webhook = result?.webhook as { delivered?: boolean; attempts?: Array<{ statusCode?: number | null; outcome?: string; responseBody?: string; error?: string; durationMs?: number }>; url?: string; method?: string } | undefined;
@@ -1217,7 +1268,7 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
 
   const frameStyle = { maxWidth: device === "mobile" ? 340 : 600, width: "100%", margin: "0 auto" } as CSSProperties;
   const savedStyle = { ...defaultStyle(), ...((selectedEmailDraft.config?.emailStyle ?? {}) as Record<string, never>) };
-  const rowsHtml = resolveLiquidPreview(`<table role="presentation" width="100%" style="border-collapse:collapse">${rows.map(row => `<tr><td style="padding:${row.padding ?? 10}px;${row.bg ? `background:${row.bg};` : ""}"><table role="presentation" width="100%" style="border-collapse:collapse"><tr>${row.cells.map(cell => `<td width="${cell.width}%" style="vertical-align:top;padding:0 8px">${cell.blocks.map(block => block.style?.hideOn === device ? "" : `<div style="padding:${blockPadding(block)}px">${blockToHtml(block, previewLocale, savedStyle)}</div>`).join("")}</td>`).join("")}</tr></table></td></tr>`).join("")}</table>`, previewUser, previewLocale, workspace);
+  const rowsHtml = resolveLiquidPreview(`<table role="presentation" width="100%" style="border-collapse:collapse">${rows.map(row => `<tr><td style="padding:${row.padding ?? 10}px;${row.bg ? `background:${row.bg};` : ""}"><table role="presentation" width="100%" style="border-collapse:collapse"><tr>${row.cells.map(cell => `<td width="${cell.width}%" style="vertical-align:top;padding:0 8px">${cell.blocks.map(block => block.style?.hideOn === device ? "" : `<div style="padding:${blockPadding(block)}px">${blockToHtml(block, previewLocale, savedStyle)}</div>`).join("")}</td>`).join("")}</tr></table></td></tr>`).join("")}</table>`, previewAttributes, previewLocale, workspace);
   const channelValuesPreview = (draft.config?.channelValues ?? {}) as Record<string, unknown>;
   const messageSubject = current?.subject ?? selectedEmailDraft.subject ?? "";
   const messageBody = current?.body ?? draft.body ?? "";
@@ -1241,16 +1292,24 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
         <p>{draft.channel === "webhook" ? "Send a real request through the protected webhook delivery service and inspect the endpoint response." : isWhatsapp ? "Simulate a WhatsApp test delivery in the local activity log. No Meta API or device is contacted." : isEmail ? delivery?.configured&&delivery.enabled?`Preview with user data or send a test through ${delivery.provider}.`:"Preview with user data and prepare a test message. Live email delivery is unavailable in this workspace." : "Preview with sample user data, then write a test delivery event to the local activity log."}</p>
         <div className={styles.testGrid}>
           <label className={styles.testField}>{translate(locale, "Preview as")}
-            <select value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
+            <select value={mode} onChange={event => { setMode(event.target.value as typeof mode); setPreviewLookup(""); setResult(null); setState("idle"); if (event.target.value === "random") { setRandomPreviewId(""); if (draft.channel !== "sms") setRecipient(""); } }}>
               <option value="random">Random user</option>
               <option value="existing">Existing user</option>
               <option value="custom">Custom user</option>
             </select>
           </label>
-          {mode === "existing" && <label className={styles.testField}>{isEmail ? "Email or external user ID" : "External user ID"}
-            <input value={recipient} onChange={event => setRecipient(event.target.value)} />
+          {mode === "existing" && <label className={styles.testField}>{isEmail ? "Email or external user ID" : draft.channel === "sms" ? "Test phone number (E.164)" : "External user ID"}
+            <input value={recipient} onChange={event => { setRecipient(event.target.value); setPreviewLookup(""); }} />
           </label>}
-          {mode === "random" && <button type="button" className={styles.sendButton} style={{ alignSelf: "end" }} onClick={() => void pickRandom()}>Load random user</button>}
+          {isEmail && mode === "existing" && <button type="button" className={styles.sendButton} style={{ alignSelf: "end" }} disabled={!recipient.trim() || previewBusy} onClick={() => void loadExisting()}>{previewBusy ? "Loading…" : "Load preview user"}</button>}
+          {mode === "random" && <button type="button" className={styles.sendButton} style={{ alignSelf: "end" }} disabled={previewBusy} onClick={() => void pickRandom()}>Load random user</button>}
+          {mode === "random" && isEmail && <label className={styles.testField}>Test email address
+            <input type="email" value={recipient} onChange={event => setRecipient(event.target.value)} placeholder="tester@example.com"/>
+          </label>}
+          {mode === "random" && draft.channel === "sms" && <label className={styles.testField}>Test phone number (E.164)<input type="tel" value={recipient} onChange={event => setRecipient(event.target.value)}/></label>}
+          {mode === "custom" && (isEmail || isWhatsapp || draft.channel === "sms") && <label className={styles.testField}>Test recipient
+            <input value={recipient} onChange={event => setRecipient(event.target.value)}/>
+          </label>}
           {mode === "custom" && <label className={styles.testField}>Custom user attributes
             <textarea value={customUser} onChange={event => setCustomUser(event.target.value)} aria-label="Custom user attributes" />
           </label>}
@@ -1261,37 +1320,38 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
           </label>}
           <label className={styles.testField}>Locale<input value={testLocale} onChange={event => setTestLocale(event.target.value)} /></label>
         </div>
-        {mode === "custom" && <button type="button" className={styles.sendButton} style={{ marginBottom: 14 }} onClick={() => { try { applyPreviewUser(JSON.parse(customUser) as Record<string, unknown>); } catch { /* ignore */ } }}>Apply custom user to preview</button>}
+        {mode === "custom" && <button type="button" className={styles.sendButton} style={{ marginBottom: 14 }} onClick={() => { try { applyPreviewUser(parseCustomUser()); setPreviewLookup("Previewing as a custom user."); } catch { setPreviewLookup("Enter a valid JSON object for preview attributes."); } }}>Apply custom user to preview</button>}
+        {previewLookup && <p role="status">{previewLookup}</p>}
         {isEmail && <>
           <div className={styles.deviceToggle}>
             <button className={device === "desktop" ? styles.deviceActive : ""} onClick={() => setDevice("desktop")}><Monitor size={13} /> Desktop</button>
             <button className={device === "mobile" ? styles.deviceActive : ""} onClick={() => setDevice("mobile")}><Smartphone size={13} /> Mobile</button>
             <button className={dark ? styles.deviceActive : ""} onClick={() => setDark(!dark)}><Moon size={13} /> Dark mode</button>
           </div>
+          <div className={styles.emailTestEnvelope} style={frameStyle}>
+            <p className={styles.tFrom}>From: {resolveLiquidPreview([sendingInfo?.fromName, sendingInfo?.fromAddress ? `<${sendingInfo.fromAddress}>` : ""].filter(Boolean).join(" "), previewAttributes, previewLocale, workspace) || "Sender not configured"}</p>
+            <p className={styles.tSubject}>{resolveLiquidPreview(subjectLine, previewAttributes, previewLocale, workspace)}</p>
+            {preheader && <p className={styles.tPreheader}>{resolveLiquidPreview(preheader, previewAttributes, previewLocale, workspace)}</p>}
+          </div>
           {rows.length
             ? <iframe title="Email preview" sandbox="" className={className(styles.emailTestFrame, device === "mobile" && styles.mobile, dark && styles.darkMode)} style={frameStyle} srcDoc={rowsHtml} />
             : htmlBody
-              ? <iframe title="Email preview" sandbox="" className={className(styles.emailTestFrame, device === "mobile" && styles.mobile, dark && styles.darkMode)} style={frameStyle} srcDoc={resolveLiquidPreview(htmlBody, previewUser, "en", workspace)} />
+              ? <iframe title="Email preview" sandbox="" className={className(styles.emailTestFrame, device === "mobile" && styles.mobile, dark && styles.darkMode)} style={frameStyle} srcDoc={resolveLiquidPreview(htmlBody, previewAttributes, previewLocale, workspace)} />
               : <div className={className(styles.emailTestFrame, device === "mobile" && styles.mobile, dark && styles.darkMode)} style={frameStyle}>
-                  <p className={styles.tFrom}>From: Powered by Braze &lt;braze@mta-h466.bftmail.com&gt;</p>
-                  <p className={styles.tSubject}>{resolveLiquidPreview(subjectLine, previewUser, "en", workspace)}</p>
-                  {preheader && <p className={styles.tPreheader}>{resolveLiquidPreview(preheader, previewUser, "en", workspace)}</p>}
-                  <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit" }}>{resolveLiquidPreview(plainBody, previewUser, "en", workspace)}</pre>
+                  <pre style={{ whiteSpace: "pre-wrap", fontFamily: "inherit" }}>{resolveLiquidPreview(plainBody, previewAttributes, previewLocale, workspace)}</pre>
                 </div>}
         </>}
-        {isWhatsapp && whatsappVariant && <div className={styles.emailTestFrame} style={frameStyle}>
-          <div>{resolveLiquidPreview(renderWhatsAppVariant(whatsappVariant, whatsappTemplates), previewUser, previewLocale, workspace)}</div>
-          {whatsappVariant.mode === "template" && getWhatsAppTemplate(whatsappVariant.templateId, whatsappTemplates).footer && <small>{resolveLiquidPreview(getWhatsAppTemplate(whatsappVariant.templateId, whatsappTemplates).footer, previewUser, previewLocale, workspace)}</small>}
-        </div>}
+        {draft.channel === "webhook" && <div className={styles.emailTestEnvelope}><NativeMessagePreview draft={selectedEmailDraft} profile={previewAttributes} language={previewLanguage}/></div>}
+        {isWhatsapp && whatsappVariant && <div style={frameStyle}><WhatsAppPreview key={whatsappVariant.id} variant={whatsappVariant} templates={whatsappTemplates} profile={previewAttributes}/></div>}
         {channelPreview && <div className={className(styles.emailTestFrame, dark && styles.darkMode)} style={frameStyle}><NativeMessagePreview draft={variantDraft({...draft,channel:draft.channel??"email"},Math.max(0,campaignVariants({...draft,channel:draft.channel??"email"}).findIndex(v=>v.id===variantId)))} profile={{...previewUser,colorScheme:dark?"dark":"light"}} language={testLocale}/></div>}
         {draft.channel === "multichannel" && <div className={className(styles.emailTestFrame, dark && styles.darkMode)} style={frameStyle}>
           <p className={styles.tSubject}>{subjectLine}</p>
           {(multichannelChannels.length ? multichannelChannels : ["Email", "Push notification"]).map(channel => <div key={channel} style={{ border: "1px solid #d9d5df", borderRadius: 8, padding: 10, marginBottom: 8 }}><small>{channel}</small><p style={{ margin: "4px 0 0", fontSize: 13 }}>{multichannelContent[channel] || messageBody || `Write the ${channel.toLowerCase()} message`}</p></div>)}
         </div>}
         <div style={{ marginTop: 16 }}>
-          <button className={styles.sendButton} disabled={state === "sending"} onClick={() => void send()}>{state === "sending" ? "Sending…" : isWhatsapp ? "Record simulated test" : isEmail ? delivery?.configured&&delivery.enabled?"Send test":"Prepare test" : "Send test"}</button>
+          <button className={styles.sendButton} disabled={state === "sending" || previewBusy || mode === "random" && (!randomPreviewId || isEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.trim())) || (mode === "random" || isEmail || isWhatsapp || draft.channel === "sms") && !recipient.trim()} onClick={() => void send()}>{state === "sending" ? "Sending…" : isWhatsapp ? "Record simulated test" : isEmail ? delivery?.configured&&delivery.enabled?"Send test":"Prepare test" : "Send test"}</button>
         </div>
-        {state === "sent" && !webhook && <div className={styles.testSuccess}><Eye size={16} /><span>{String((result?.capability as {status?:string;mode?:string})?.status??"prepared")==="delivered"?"Delivery confirmed":(result?.capability as {mode?:string})?.mode==="provider"?"Accepted by provider":"Test message prepared"} for {recipient}. {String((result?.capability as {reason?:string})?.reason??"")}</span></div>}
+        {state === "sent" && !webhook && <div className={styles.testSuccess}><Eye size={16} /><span>{String((result?.capability as {status?:string;mode?:string})?.status??"prepared")==="delivered"?"Delivery confirmed":(result?.capability as {mode?:string})?.mode==="provider"?"Accepted by provider":"Test message prepared"} for {String(result?.recipient ?? recipient)}. {String((result?.capability as {reason?:string})?.reason??"")}</span></div>}
         {state === "sent" && isEmail && result?.message !== undefined && <details><summary>Compiled test message</summary><pre style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{JSON.stringify(result.message, null, 2)}</pre><button className={styles.sendButton} onClick={() => { const artifact = result.message as { mime?: string }; const blob = new Blob([artifact.mime ?? JSON.stringify(result.message, null, 2)], { type: artifact.mime ? "message/rfc822" : "application/json" }); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = artifact.mime ? "compiled-email-test.eml" : "compiled-email-test.json"; anchor.click(); URL.revokeObjectURL(url); }}>Download test message</button></details>}
         {state === "sent" && webhook && <div className={className(webhook.delivered ? styles.testSuccess : styles.testError, styles.webhookResult)}>
           <b>{attempt?.statusCode ? `${attempt.statusCode} ${attempt.outcome}` : attempt?.outcome ?? "failed"}</b>

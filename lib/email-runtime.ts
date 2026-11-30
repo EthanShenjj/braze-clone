@@ -1,5 +1,5 @@
 import juice from "juice";
-import { applyGmailPromotion, emailCustomHeaders, emailExtras, emailAttachmentIssue } from "./email-fidelity-model.ts";
+import { applyGmailPromotion, emailCustomHeaders, emailExtras, emailAttachmentIssue, localizedEmailField } from "./email-fidelity-model.ts";
 import { htmlToPlainText, renderBrazeLiquid } from "./email-liquid.ts";
 import { emailPreferenceCampaignDefaults, type EmailPreferences } from "./email-preferences.ts";
 import { campaignVariants, variantDraft } from "./campaign-shared.ts";
@@ -16,13 +16,7 @@ export function emailVariantSendingIssues(message: EmailMessage, preferences: Em
   const campaign={...message,channel:'email'},variants=campaignVariants(campaign);
   return variants.flatMap((variant,index)=>emailSendingIssues(variantDraft(campaign,index),preferences).map(issue=>variants.length>1?`${variant.name}: ${issue}`:issue));
 }
-export function localizedEmailField(fallback: string, translations: unknown, locale: unknown): string {
-  const values=translations&&typeof translations==='object'&&!Array.isArray(translations)?translations as Record<string,unknown>:{};
-  const normalized=String(locale??'en').trim().replaceAll('_','-').toLowerCase(),base=normalized.split('-')[0];
-  const candidates=[normalized,base,...(base==='zh'?['zh-cn']:[])];
-  for(const candidate of candidates){const key=Object.keys(values).find(key=>key.toLowerCase().replaceAll('_','-')===candidate);const value=key===undefined?undefined:values[key];if(typeof value==='string'&&value.trim())return value;}
-  return fallback;
-}
+export { localizedEmailField } from "./email-fidelity-model.ts";
 const decodeEmailHref=(value:string)=>value.replace(/&amp;|&#0*38;|&#x0*26;/gi,'&');
 const escapeEmailHref=(value:string)=>value.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 export function appendEmailAnalytics(html:string,sending:Record<string,unknown>,render:(value:string)=>string):string {

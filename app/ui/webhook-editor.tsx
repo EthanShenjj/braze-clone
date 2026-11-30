@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {LiquidButton} from "./channel-personalization";
 import styles from "./webhook-editor.module.css";
+import type { TestRequest } from "./message-controls";
 import { Languages, Plus, Save, Trash2 } from "lucide-react";
 import {
+  changeWebhookMethod,
   defaultWebhookVariant,
   normalizeWebhookVariants,
-  redactHeaders,
-  renderWebhookText,
+  formatWebhookRequestPreview,
   validateWebhookVariant,
   webhookJsonBody,
   webhookPreviewUser,
@@ -30,7 +31,7 @@ function field(label: string, child: ReactNode, help?: string) {
   return <label className="field"><span>{label}</span>{child}{help && <small>{help}</small>}</label>;
 }
 
-export default function WebhookEditor({ draft, update, openTest }: { draft: CampaignLike; update: (patch: { body?: string; config?: Record<string, unknown> }) => void; openTest: () => void }) {
+export default function WebhookEditor({ draft, update, openTest }: { draft: CampaignLike; update: (patch: { body?: string; config?: Record<string, unknown> }) => void; openTest: (request?: TestRequest) => void }) {
   const variants = useMemo(() => normalizeWebhookVariants(draft), [draft]);
   const [selected, setSelected] = useState(0);
   const [locale, setLocale] = useState("en");
@@ -38,6 +39,7 @@ export default function WebhookEditor({ draft, update, openTest }: { draft: Camp
   const [tab,setTab]=useState("Compose"),[credentials,setCredentials]=useState<Array<{id:string;name:string;status:string}>>([]);
   const [savedTemplates, setSavedTemplates] = useState<TemplateRecord[]>([]);
   const [templateName, setTemplateName] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
   const [customPreview, setCustomPreview] = useState(JSON.stringify(webhookPreviewUser, null, 2));
   const [capability, setCapability] = useState<{ enabled: boolean; allowedHosts: string[] } | null>(null);
   const variant = variants[Math.min(selected, variants.length - 1)] ?? variants[0];
@@ -66,7 +68,7 @@ export default function WebhookEditor({ draft, update, openTest }: { draft: Camp
     else patchVariant({ headers: [...variant.headers, { id: crypto.randomUUID(), key: "Authorization", value: `${scheme} ` }] });
   };
   const applyTemplate = (templateVariant: Partial<WebhookVariant>) => {
-    const base = defaultWebhookVariant("");
+    const base = defaultWebhookVariant(templateVariant.body ?? "");
     const normalized = normalizeWebhookVariants({ body: templateVariant.body ?? "", config: { channelValues: { webhookVariants: [{ ...base, ...templateVariant }] } } })[0];
     patchVariant({ ...normalized, id: variant.id, name: variant.name, headers: templateVariant.headers ?? normalized.headers });
     setTemplateOpen(false);
@@ -88,11 +90,19 @@ export default function WebhookEditor({ draft, update, openTest }: { draft: Camp
   };
   const translationKeys = [...new Set([...variant.url.matchAll(/{%\s*translation\s+([\w.-]+)/g), ...variant.body.matchAll(/{%\s*translation\s+([\w.-]+)/g)].map(match => match[1]))];
   let previewContext: Record<string, unknown> = webhookPreviewUser;
-  try { previewContext = JSON.parse(customPreview) as Record<string, unknown>; } catch {}
-  const renderedUrl = renderWebhookText(variant.url, previewContext, locale, variant.translations);
-  const renderedBody = renderWebhookText(variant.body, previewContext, locale, variant.translations);
-  const renderedHeaders = redactHeaders(variant.headers.map(header => ({ ...header, value: renderWebhookText(header.value, previewContext, locale, variant.translations) })));
-  const issues = validateWebhookVariant(variant, previewContext);
+  let previewError = "";
+  try {
+    const parsed: unknown = JSON.parse(customPreview);
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("Enter a JSON object.");
+    previewContext = parsed as Record<string, unknown>;
+  } catch { previewError = "Enter a valid JSON object for the preview user."; }
+  const issues = validateWebhookVariant(variant, previewContext, locale);
+  const requestPreview = formatWebhookRequestPreview(variant, previewContext, locale);
+  const testRequest = { variantId: variant.id, locale, customUser: previewContext };
+  const copyRequest = async () => {
+    try { await navigator.clipboard.writeText(requestPreview); setCopyStatus("Copied request."); }
+    catch { setCopyStatus("Clipboard unavailable. Select the request to copy it."); }
+  };
 
   return <div className={`webhook-editor ${styles.editor}`}>
     <div className="webhook-toolbar">
@@ -100,20 +110,44 @@ export default function WebhookEditor({ draft, update, openTest }: { draft: Camp
       <div className="webhook-template-actions"><button type="button" className="secondary small" onClick={() => setTemplateOpen(!templateOpen)}>Choose New Template</button><button type="button" className="secondary small" disabled={variants.length === 1} onClick={removeVariant}><Trash2 size={13}/> Remove</button></div>
     </div>
     {templateOpen && <section className="webhook-template-picker"><h3>Webhook templates</h3>{builtInTemplates.map(template => <button type="button" key={template.name} onClick={() => applyTemplate(template.variant)}><b>{template.name}</b><small>{template.description}</small></button>)}{savedTemplates.filter(template => template.data?.variant).map(template => <button type="button" key={template.id} onClick={() => applyTemplate(template.data!.variant!)}><b>{template.name}</b><small>{template.description}</small></button>)}</section>}
-    {!templateOpen&&<div className={styles.split}><aside className={styles.preview}><h3>Preview</h3><pre>{variant.method} {renderedUrl||"[missing URL]"}{"\n"}{renderedHeaders.map(header=>`${header.key}: ${header.value}`).join("\n")}{"\n\n"}{renderedBody||"{}"}</pre><button type="button" className="secondary small" onClick={()=>void navigator.clipboard.writeText(`${variant.method} ${renderedUrl}\n${renderedBody}`)}>Copy</button><p>Adding a webhook allows you to send data to third-party systems or your own servers.</p></aside><main><nav className={styles.tabs}>{["Compose","Test"].map(name=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}>{name}</button>)}<button type="button" onClick={addLocale}>Manage languages</button></nav>{tab==="Test"?<section><h3>Preview as custom user</h3><textarea aria-label="Webhook preview user JSON" value={customPreview} onChange={event=>setCustomPreview(event.target.value)}/><p>{capability?.enabled?"Webhook delivery is available for configured destinations.":"Preview this request before sending. Contact your administrator to enable webhook test delivery."}</p><button type="button" className="primary" onClick={openTest}>Test webhook</button></section>:<><h3>Compose Webhook</h3>
-    <div className="form-grid">{field("Variant name", <input value={variant.name} onChange={event => patchVariant({ name: event.target.value })}/>)}{field("HTTP method", <select value={variant.method} onChange={event => patchVariant({ method: event.target.value as WebhookVariant["method"], body: event.target.value === "GET" ? "" : variant.body })}><option>POST</option><option>GET</option><option>PUT</option><option>DELETE</option></select>)}</div>
+    {!templateOpen&&<div className={styles.split}><aside className={styles.preview}><h3>Preview</h3><pre>{requestPreview}</pre><button type="button" className="secondary small" disabled={Boolean(previewError)} onClick={() => void copyRequest()}>Copy request</button>{copyStatus && <p role="status">{copyStatus}</p>}<p>Adding a webhook allows you to send data to third-party systems or your own servers.</p></aside><main><nav className={styles.tabs}>{["Compose","Test"].map(name=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}>{name}</button>)}<button type="button" onClick={addLocale}>Manage languages</button></nav>{tab==="Test"?<section><h3>Preview as custom user</h3><textarea aria-label="Webhook preview user JSON" value={customPreview} onChange={event=>{setCustomPreview(event.target.value);setCopyStatus("");}}/>{previewError&&<p role="alert">{previewError}</p>}<p>{capability?.enabled?"Webhook delivery is available for configured destinations.":"Preview this request before sending. Contact your administrator to enable webhook test delivery."}</p><button type="button" className="primary" disabled={Boolean(previewError)} onClick={() => openTest(testRequest)}>Test webhook</button></section>:<><h3>Compose Webhook</h3>
+    <div className="form-grid">{field("Variant name", <input value={variant.name} onChange={event => patchVariant({ name: event.target.value })}/>)}{field("HTTP method", <select value={variant.method} onChange={event => patchVariant(changeWebhookMethod(variant, event.target.value as WebhookVariant["method"]))}><option>POST</option><option>GET</option><option>PUT</option><option>DELETE</option></select>)}</div>
     <LiquidButton insert={token=>patchVariant({url:variant.url+token})}/>{field("Webhook URL", <input aria-label="Webhook URL" value={variant.url} onChange={event => patchVariant({ url: event.target.value })} placeholder="https://api.example.com/events"/>, "Supports Liquid and translation tags. Only ports 80 and 443 are accepted.")}
     <div className="webhook-language-row"><Languages size={16}/><b>Languages</b>{variant.locales.map(item => <button type="button" className={locale === item ? "selected" : ""} key={item} onClick={() => setLocale(item)}>{item}</button>)}<button type="button" onClick={addLocale}><Plus size={13}/> Add language</button></div>
     {field("Credential (Optional)",<select aria-label="Credential" disabled={!credentials.length} value={variant.credentialId??""} onChange={event=>patchVariant({credentialId:event.target.value||undefined})}><option value="">{credentials.length?"Select...":"No credentials available"}</option>{credentials.map(credential=><option key={credential.id} value={credential.id}>{credential.name}</option>)}</select>)}
     <h3>Request headers</h3><div className="webhook-quick-auth"><span>Quick authentication:</span><button type="button" onClick={() => addAuthorization("Bearer")}>Bearer token</button><button type="button" onClick={() => addAuthorization("Basic")}>Basic</button></div>
     <div className="webhook-headers">{variant.headers.map(header => <div key={header.id}><input aria-label="Header name" value={header.key} onChange={event => patchHeader(header.id, { key: event.target.value })} placeholder="Header name"/><input aria-label={`${header.key || "Header"} value`} type={/authorization|token|secret|api[-_]?key/i.test(header.key) ? "password" : "text"} value={header.value} onChange={event => patchHeader(header.id, { value: event.target.value })} placeholder="Value"/><button type="button" aria-label={`Remove ${header.key || "header"}`} onClick={() => patchVariant({ headers: variant.headers.filter(item => item.id !== header.id) })}><Trash2 size={14}/></button></div>)}<button type="button" className="inline-link" onClick={addHeader}><Plus size={14}/> Add header</button></div>
-    <div className="webhook-body-title"><h3>Request body</h3><div className="segmented"><button type="button" className={variant.bodyType === "json" ? "selected" : ""} onClick={() => patchVariant({ bodyType: "json" })}>JSON key/value</button><button type="button" className={variant.bodyType === "text" ? "selected" : ""} onClick={() => patchVariant({ bodyType: "text" })}>Raw text</button></div></div>
-    {variant.bodyType === "json" ? <div className="webhook-json-pairs">{variant.jsonPairs.map(pair => <div key={pair.id}><input aria-label="JSON key" disabled={variant.method === "GET"} value={pair.key} onChange={event => patchJsonPair(pair.id, { key: event.target.value })} placeholder="Key"/><textarea aria-label={`${pair.key || "JSON"} value`} disabled={variant.method === "GET"} value={pair.value} onChange={event => patchJsonPair(pair.id, { value: event.target.value })} placeholder="Value"/><button type="button" aria-label={`Remove ${pair.key || "JSON pair"}`} onClick={() => setJsonPairs(variant.jsonPairs.filter(item => item.id !== pair.id))}><Trash2 size={14}/></button></div>)}<button type="button" className="inline-link" disabled={variant.method === "GET"} onClick={() => setJsonPairs([...variant.jsonPairs, { id: crypto.randomUUID(), key: "", value: "" }])}><Plus size={14}/> Add key/value pair</button><pre>{variant.body || "{}"}</pre></div> : <textarea aria-label="Webhook request body" className="webhook-body" disabled={variant.method === "GET"} value={variant.body} onChange={event => patchVariant({ body: event.target.value })} placeholder={variant.method === "GET" ? "GET requests do not support a request body." : "Raw text, XML, or form-encoded content"}/>} 
-    <div className="webhook-personalization"><span>Insert personalization:</span>{[["First name", "{{${first_name} | default: 'there'}}"], ["Email", "{{${email} | default: 'unknown@example.com'}}"], ["External ID", "{{${user_id} | default: 'unknown'}}"], ["Translation", "{% translation greeting %}Hello{% endtranslation %}"]].map(([label, token]) => <button type="button" key={label} onClick={() => insertBodyToken(token)}>{label}</button>)}</div>
+    <div className="webhook-body-title">
+      <h3>Request body</h3>
+      <div className="segmented">
+        <button type="button" disabled={variant.method === "GET"} className={variant.bodyType === "json" ? "selected" : ""} onClick={() => {
+          if (variant.bodyType !== "json") patchVariant({ bodyType: "json", body: webhookJsonBody(variant.jsonPairs) });
+        }}>JSON key/value</button>
+        <button type="button" disabled={variant.method === "GET"} className={variant.bodyType === "text" ? "selected" : ""} onClick={() => patchVariant({ bodyType: "text" })}>Raw text</button>
+      </div>
+    </div>
+    {variant.method === "GET" ? <p>GET requests omit the request body. Your draft body is saved.</p> : <>
+      {variant.bodyType === "json" ? <div className="webhook-json-pairs">
+        {variant.jsonPairs.map((pair, index) => <div key={pair.id}>
+          <input aria-label="JSON key" value={pair.key} onChange={event => patchJsonPair(pair.id, { key: event.target.value })} placeholder="Key"/>
+          <div className={styles.jsonValue}>
+            <select aria-label={`Value type for ${pair.key || `pair ${index + 1}`}`} value={pair.kind ?? "string"} onChange={event => patchJsonPair(pair.id, { kind: event.target.value as WebhookJsonPair["kind"] })}>
+              <option value="string">Text</option><option value="json">JSON</option>
+            </select>
+            <textarea aria-label={`${pair.key || "JSON"} value`} value={pair.value} onChange={event => patchJsonPair(pair.id, { value: event.target.value })}
+              placeholder={pair.kind === "json" ? 'Number, true, null, array or object' : 'Text value'}/>
+          </div>
+          <button type="button" aria-label={`Remove ${pair.key || "JSON pair"}`} onClick={() => setJsonPairs(variant.jsonPairs.filter(item => item.id !== pair.id))}><Trash2 size={14}/></button>
+        </div>)}
+        <button type="button" className="inline-link" onClick={() => setJsonPairs([...variant.jsonPairs, { id: crypto.randomUUID(), key: "", value: "", kind: "string" }])}><Plus size={14}/> Add key/value pair</button>
+        <pre>{variant.body || "{}"}</pre>
+      </div> : <textarea aria-label="Webhook request body" className="webhook-body" value={variant.body} onChange={event => patchVariant({ body: event.target.value })} placeholder="Raw text, XML, or form-encoded content"/>}
+      <div className="webhook-personalization"><span>Insert personalization:</span>{[["First name", "{{${first_name} | default: 'there'}}"], ["Email", "{{${email} | default: 'unknown@example.com'}}"], ["External ID", "{{${user_id} | default: 'unknown'}}"], ["Translation", "{% translation greeting %}Hello{% endtranslation %}"]].map(([label, token]) => <button type="button" key={label} onClick={() => insertBodyToken(token)}>{label}</button>)}</div>
+    </>}
     {translationKeys.length > 0 && <section className="webhook-translations"><h3>Translations · {locale}</h3>{translationKeys.map(key => <div key={key}>{field(key, <input value={variant.translations[locale]?.[key] ?? ""} onChange={event => setTranslation(key, event.target.value)} placeholder="Use source text"/>)}</div>)}</section>}
     {issues.length > 0 && <div className="review-issues" role="alert"><b>Complete before launch</b>{issues.map(issue => <p key={issue}>{issue}</p>)}</div>}
 
-    <div className="webhook-footer-actions"><div><input aria-label="Webhook template name" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="Template name"/><button type="button" className="secondary small" onClick={() => void saveTemplate()}><Save size={13}/> Save as template</button></div><button type="button" className="primary" onClick={openTest}>Test webhook</button></div>
+    <div className="webhook-footer-actions"><div><input aria-label="Webhook template name" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="Template name"/><button type="button" className="secondary small" onClick={() => void saveTemplate()}><Save size={13}/> Save as template</button></div><button type="button" className="primary" onClick={() => openTest(testRequest)}>Test webhook</button></div>
     </>}</main></div>}
   </div>;
 }

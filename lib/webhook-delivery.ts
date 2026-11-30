@@ -2,7 +2,7 @@ import "server-only";
 
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { renderWebhookText, validateWebhookVariant, type WebhookHeader, type WebhookVariant } from "./webhook-model";
+import { renderWebhookBody, renderWebhookText, validateWebhookVariant, type WebhookHeader, type WebhookVariant } from "./webhook-model";
 import {webhookRetryDelay}from"./webhook-retry";
 
 export type WebhookAttempt = {
@@ -74,13 +74,13 @@ function retryDelay(response: Response | null, attempt: number) {
 function wait(ms: number) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 export async function deliverWebhook(variant: WebhookVariant, context: Record<string, unknown>, locale = "en", requestedAttempts?: number): Promise<WebhookDeliveryResult> {
-  const issues = validateWebhookVariant(variant, context);
+  const issues = validateWebhookVariant(variant, context, locale);
   if (issues.length) throw new Error(issues.join(" "));
   const url = renderWebhookText(variant.url, context, locale, variant.translations);
   const parsed = new URL(url);
   await assertSafeDestination(parsed);
   const requestHeaders = variant.headers.map(header => ({ ...header, value: renderWebhookText(header.value, context, locale, variant.translations) }));
-  const requestBody = variant.method === "GET" ? "" : renderWebhookText(variant.body, context, locale, variant.translations);
+  const requestBody = renderWebhookBody(variant, context, locale);
   const headers = new Headers();
   for (const header of requestHeaders) headers.set(header.key, header.value);
   const attempts: WebhookAttempt[] = [];
