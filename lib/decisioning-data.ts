@@ -1,7 +1,7 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
-import {decisioningCampaignId} from './decisioning-dispatch';
-import {canvasWorkspaceQuietHours,decisioningChannelEligible,decisioningSegmentPredicate,messagePublicOrigin} from './braze-store';
+import {decisioningActionChannelEligible,decisioningCampaignId,resolveDecisioningDestination} from './decisioning-dispatch';
+import {canvasWorkspaceQuietHours,decisioningSegmentPredicate,messagePublicOrigin} from './braze-store';
 import {recommendationLiquidObject,renderBrazeLiquid} from './email-liquid';
 import {resolveRecommendationItems} from './recommendation-store';
 import {resolveEligibleCatalogItem} from './catalog-eligibility';
@@ -9,6 +9,8 @@ import {isRealPredictiveRecord} from './predictive-data';
 import {MLRuntimeError,ML_MAX_USERS,mlAtomic} from './ml-common';
 import {armFor,profile,realProfile,profileScope,scope,version,type Agent,type DecisionRow} from './decisioning-store';
 import type {DecisioningConfig,DecisioningAction} from './decisioning-model';
+import {resolveGoActions} from './decisioning-creatives';
+import {readWarehouseFeatures} from './decisioning-warehouse-data';
 import {DAY,cohortFor,localClock,quiet,probabilities,scoreArm} from './decisioning-engine';
 
 type Obj=Record<string,unknown>;
@@ -79,7 +81,8 @@ export function referenceIssues(db:DatabaseSync,ws:string,c:DecisioningConfig,ag
  const issues:string[]=[];
  try{validateAudienceGraph(db,ws,agentId,c.segmentId);}catch(error){issues.push((error as Error).message);}
  try{audienceHash(db,ws,c);}catch{issues.push('Choose an available Segment in this workspace with valid membership rules.');}
- if(c.actions.some(a=>a.channel==='sms'&&!smsGroups(db,ws).some(g=>g.id===a.subscriptionGroupId)))issues.push('Choose an active SMS group from this workspace.');
+ if(c.actions.some(a=>a.channel==='sms'&&!a.destination&&!smsGroups(db,ws).some(g=>g.id===a.subscriptionGroupId)))issues.push('Choose an active SMS group from this workspace.');
+ if(c.actions.some(a=>a.destination&&!resolveDecisioningDestination(ws,a)))issues.push('Choose an active API-triggered Campaign or Canvas destination for the action channel in this workspace.');
  if(c.actions.some(a=>a.itemId&&!resolveEligibleCatalogItem(db,ws,a.itemId)))issues.push('Choose an available item from a catalog in this workspace.');
  for(const f of c.features)if(f.source==='prediction'&&!db.prepare("SELECT 1 FROM predictive_models WHERE workspace_id=? AND id=? AND mode='full' AND status IN ('Active','Collecting','Training') AND generation_id IS NOT NULL").get(ws,f.predictionId))issues.push('Choose a published full prediction from this workspace.');
  return issues;
@@ -133,10 +136,12 @@ function mailHistory(db:DatabaseSync,ws:string,userId:string,at:string){
 }
 export function contextFor(db:DatabaseSync,agent:Agent,c:DecisioningConfig,user:NonNullable<ReturnType<typeof profile>>,at:string){
  const ws=agent.data.workspaceId,mail=mailHistory(db,ws,user.id,at),custom:Record<string,number|null>={};
+ const warehouse=c.features.some(feature=>feature.source==='warehouse')?readWarehouseFeatures(db,ws,agent.id,user.id,c,at):{};
  for(const f of c.features){
   let value:unknown;
   if(f.source==='attribute')value=numericPath(user.attributes,f.path.replace(/^attributes\./,''));
   else if(f.source==='prediction')value=db.prepare("SELECT s.score FROM predictive_models m JOIN predictive_scores s ON m.id=s.model_id AND m.workspace_id=s.workspace_id AND m.generation_id=s.generation_id WHERE m.status IN ('Active','Training','Collecting') AND m.mode='full' AND m.workspace_id=? AND m.id=? AND s.user_id=? AND s.scored_at<=?").get(ws,f.predictionId,user.id,at)?.score;
+  else if(f.source==='warehouse')value=warehouse[f.key];
   else value=db.prepare('SELECT value FROM decisioning_features WHERE workspace_id=? AND agent_id=? AND user_id=? AND feature_key=? AND updated_at<=?').get(ws,agent.id,user.id,f.key,at)?.value;
   custom[f.key]=typeof value==='number'&&Number.isFinite(value)?value:f.source==='prediction'?null:f.defaultValue;
  }
@@ -169,12 +174,12 @@ export function timeSlot(at:string,tz:string,s:DecisioningConfig['schedule'],sen
   const slot=available(t,local);if(slot)return slot;
  }return null;
 }
-export function candidates(db:DatabaseSync,agent:Agent,c:DecisioningConfig,userId:string,at:string,ignoreDecision=''){
+export function candidates(db:DatabaseSync,agent:Agent,c:DecisioningConfig,userId:string,at:string,ignoreDecision='',actions=resolveGoActions(c)){
  const ws=agent.data.workspaceId,user=profile(db,ws,userId);if(!user)throw new MLRuntimeError('Choose a real user from this workspace.',404);
  const timeZone=zone(user.attributes,c),clock=localClock(at,timeZone),context=contextFor(db,agent,c,user,at),cohort=cohortFor(agent.comparisonEpoch??agent.id,userId,c.randomPercent);
  const workspaceQuiet=canvasWorkspaceQuietHours(ws),member=isMember(db,agent,c,userId),history=db.prepare("SELECT action_id,COALESCE(exposed_at,attempted_at,due_at) due_at,action_json FROM decisioning_decisions WHERE workspace_id=? AND agent_id=? AND user_id=? AND id<>? AND state IN ('scheduled','sending','accepted','available','unknown','no_send') AND due_at>=?").all(ws,agent.id,userId,ignoreDecision,new Date(Date.parse(at)-366*DAY).toISOString()) as Pick<DecisionRow,'action_id'|'due_at'|'action_json'>[];
  const slots=new Map<number,string|null>(),variables={product_recommendation:recommendationLiquidObject(reference=>resolveRecommendationItems(db,ws,reference,user.id,{mode:'preview'}).items)};
- const rows=c.actions.map(action=>{
+ const rows=actions.map(action=>{
   const reasons:string[]=[];if(!member)reasons.push('Outside the current audience.');
   const hour=action.channel==='none'?(c.schedule.hours.find(h=>h>=clock.hour)??-1):action.sendHour;
   if(!slots.has(hour))slots.set(hour,timeSlot(at,timeZone,c.schedule,hour,workspaceQuiet));
@@ -183,7 +188,9 @@ export function candidates(db:DatabaseSync,agent:Agent,c:DecisioningConfig,userI
   for(const priorDecision of history){
    const prior=JSON.parse(priorDecision.action_json) as DecisioningAction,last=Date.parse(priorDecision.due_at);
    sharedRelease=Math.max(sharedRelease,last+DAY*Math.max(c.schedule.frequencyDays,c.tier==='pro'?prior.frequencyDays:0));
-   const sameContent=(['channel','subject','body','ctaText','ctaUrl','imageUrl','itemId','offerId'] as const).every(k=>prior[k]===action[k]);
+   const sameContent=action.creativeKey||prior.creativeKey
+    ? (action.creativeKey||action.id)===(prior.creativeKey||prior.id)
+    : (['channel','subject','body','ctaText','ctaUrl','imageUrl','itemId','offerId'] as const).every(k=>prior[k]===action[k])&&prior.destination?.kind===action.destination?.kind&&prior.destination?.id===action.destination?.id;
    if(sameContent)repeatRelease=Math.max(repeatRelease,last+DAY*c.repeatDays);
    if(c.tier==='pro'&&prior.id===action.id)repeatRelease=Math.max(repeatRelease,last+DAY*action.frequencyDays);
   }
@@ -199,7 +206,7 @@ export function candidates(db:DatabaseSync,agent:Agent,c:DecisioningConfig,userI
   if(t<activeFrom||action.activeUntil&&t>=Date.parse(action.activeUntil))reasons.push('Action is outside its availability window.');
   if(t<sharedRelease)reasons.push('Shared frequency limit.');
   if(t<repeatRelease)reasons.push('Repeat content or action frequency limit.');
-  if(action.channel!=='none'&&!decisioningChannelEligible(ws,user.id,action.channel,action.subscriptionGroupId))reasons.push('Channel subscription, reachability, control or suppression guard.');
+  if(action.channel!=='none'&&!decisioningActionChannelEligible(ws,user.id,action))reasons.push('Channel subscription, reachability, destination, control or suppression guard.');
   if(action.eligibility){
    const {featureKey,operator,value}=action.eligibility,v=context.custom[featureKey];
    if(typeof v!=='number'||!(operator==='gte'?v>=value:operator==='lte'?v<=value:v===value))reasons.push('The profile does not satisfy the action eligibility rule.');
@@ -223,18 +230,41 @@ function matches(d:DecisionRow,data:Obj,compiledField?:CreativeField){
  const attributes=obj(data.attributes),metadata=obj(data.decisioning??attributes.decisioning);
  return (data.workspaceId??attributes.workspaceId)===d.workspace_id&&(data.runtimeDispatchId??attributes.runtimeDispatchId)===d.dispatch_id&&metadata.agentId===d.agent_id&&metadata.decisionId===d.id&&genuine(data,compiledField);
 }
+function boundTrackingProof(db:DatabaseSync,fact:NativeFact,decision:DecisionRow,data:Obj,runId?:string){
+ const attributes=obj(data.attributes),email=fact.channel==='email',sms=fact.channel==='sms';
+ if(fact.event_type!=='clicked'||!email&&!sms)return false;
+ const id=email?attributes.trackingTokenId:attributes.linkId;
+ if(typeof id!=='string'||!id)return false;
+ const row=db.prepare("SELECT data_json FROM resources WHERE id=? AND type=?").get(id,email?'email-tracking-token':'message-links');
+ if(!row)return false;
+ const proof=JSON.parse(String(row.data_json)),metadata=obj(proof.decisioning);
+ return proof.userId===decision.user_id&&proof.campaignId===fact.campaign_id&&proof.runtimeDispatchId===decision.dispatch_id&&
+  metadata.agentId===decision.agent_id&&metadata.decisionId===decision.id&&(!runId||proof.canvasRunId===runId&&proof.nodeId===data.nodeId)&&
+  (email||proof.url===attributes.url)&&genuine(proof);
+}
 export function nativeFacts(db:DatabaseSync,d:DecisionRow,at:string){
  const action=JSON.parse(d.action_json) as DecisioningAction,owner=decisioningCampaignId(d.agent_id,action);
  if(d.expected_campaign_id&&d.expected_campaign_id!==owner)return [];
+ const linkedRun=action.destination?.kind==='canvas'?db.prepare(`SELECT b.run_id FROM decisioning_canvas_runs b
+  JOIN canvas_runs r ON r.id=b.run_id AND r.canvas_id=b.canvas_id
+  WHERE b.dispatch_id=? AND b.workspace_id=? AND b.agent_id=? AND b.decision_id=? AND b.canvas_id=? AND b.user_id=? AND b.channel=?`)
+  .get(d.dispatch_id,d.workspace_id,d.agent_id,d.id,owner,d.user_id,action.channel):undefined;
+ if(action.destination?.kind==='canvas'&&!linkedRun)return [];
+ const runId=linkedRun?String(linkedRun.run_id):undefined;
  const facts=db.prepare(`SELECT id,campaign_id,event_type,created_at,data_json,channel FROM message_events WHERE ${dispatchPath}=? AND campaign_id=? AND user_id=? AND created_at>=? AND created_at<=? ORDER BY created_at,id LIMIT 5001`).all(d.dispatch_id,owner,d.user_id,d.created_at,at) as NativeFact[];
  if(facts.length>5000)throw new MLRuntimeError('A dispatch exceeds the 5,000-event attribution limit.');
- return facts.filter(f=>{const data=JSON.parse(f.data_json);return f.channel===action.channel&&matches(d,data,nativeCreativeField(f.event_type,data));});
+ return facts.filter(f=>{
+  const data=JSON.parse(f.data_json);
+  if(f.channel!==action.channel||!matches(d,data,nativeCreativeField(f.event_type,data)))return false;
+  if(action.destination&&data.external===true)return boundTrackingProof(db,f,d,data,runId);
+  return !runId||data.canvasRunId===runId;
+ });
 }
 function sdkReceipt(db:DatabaseSync,f:NativeFact,d:DecisionRow,event:string){
  const data=JSON.parse(f.data_json);
  if(data.external===true||data.sdkEvent!==event||typeof data.sdkMessageId!=='string')return false;
  const resource=db.prepare("SELECT data_json FROM resources WHERE type='sdk-messages' AND id=?").get(data.sdkMessageId),message=resource?JSON.parse(String(resource.data_json)):null;
- return !!message&&message.campaignId===f.campaign_id&&message.channel===f.channel&&message.userId===d.user_id&&matches(d,message,'payload');
+ return !!message&&message.campaignId===f.campaign_id&&message.channel===f.channel&&message.userId===d.user_id&&message.canvasRunId===data.canvasRunId&&matches(d,message,'payload');
 }
 function isExposure(db:DatabaseSync,f:NativeFact,d:DecisionRow){
  if(!['accepted','delivered'].includes(f.event_type))return false;const data=JSON.parse(f.data_json);
@@ -270,10 +300,23 @@ export function syncFeedback(db:DatabaseSync,d:DecisionRow,c:DecisioningConfig,a
  const put=db.prepare('INSERT OR IGNORE INTO decisioning_rewards VALUES(?,?,?,?,?,?)');
  const save=(id:string,time:string,val:number)=>{const instant=Date.parse(time);if(!Number.isFinite(instant))return;time=new Date(instant).toISOString();if(time>=proof.created_at&&time<horizon&&time<=at&&Number.isFinite(val)&&Math.abs(val)<=1e12)put.run(d.workspace_id,d.agent_id,id,d.id,time,val);};
  if(c.objective.type==='click'){
+  const bound=Boolean((JSON.parse(d.action_json) as DecisioningAction).destination);
+  const sentLinks=new Map<string,string>(),sdkImpressions=new Map<string,string>();
+  if(bound)for(const exposure of facts.filter(f=>isExposure(db,f,d))){
+   const data=JSON.parse(exposure.data_json);
+   if(typeof data.sdkMessageId==='string'&&!sdkImpressions.has(data.sdkMessageId))sdkImpressions.set(data.sdkMessageId,exposure.created_at);
+   for(const match of JSON.stringify(data.message??{}).matchAll(/\/api\/(?:email-tracking|message-links)\/(res_[a-f0-9]+)\b/g)){
+    if(!sentLinks.has(match[1]))sentLinks.set(match[1],exposure.created_at);
+   }
+  }
   for(const f of facts){
    if(f.event_type!=='clicked'||f.campaign_id!==proof.campaign_id)continue;
    const data=JSON.parse(f.data_json),attributes=obj(data.attributes),tokenId=attributes.trackingTokenId;
    if(f.channel==='iam'&&!sdkReceipt(db,f,d,'clicked'))continue;
+   if(bound){
+    const trackedAt=f.channel==='iam'?sdkImpressions.get(String(data.sdkMessageId)):sentLinks.get(String(tokenId??attributes.linkId));
+    if(!trackedAt||trackedAt>f.created_at)continue;
+   }
    if(f.channel==='email'&&(data.external===true||tokenId!==undefined)){
     if(typeof tokenId!=='string'||!tokenId)continue;
     const row=db.prepare("SELECT data_json FROM resources WHERE type='email-tracking-token' AND id=?").get(tokenId),token=row?JSON.parse(String(row.data_json)):null;

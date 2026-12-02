@@ -101,7 +101,32 @@ A missing prediction remains null in the decision log and fails numeric action e
 
 The native executor rechecks subscriptions, reachability, suppression, global control and frequency caps. With external delivery disabled, email/SMS/push messages are prepared and are not counted as accepted exposures. An available IAM waits for a genuine SDK receipt. Authored creative campaigns cannot be manually launched as ordinary audience-wide Campaigns.
 
-A Canvas Decisioning destination enrolls the user idempotently while the source journey continues. Ordinary external Agent connectors keep their existing behavior. Segment membership can reference the local Decisioning agent through its persisted members.
+A Canvas Decisioning destination enrolls the user idempotently while the source journey continues. Segment membership can reference the local Decisioning agent through its persisted members.
+
+### Decisioning Studio Go
+
+In **Email creative library**, start with a blank creative or import an email template, Campaign variant or Canvas email step from the selected workspace. Imports are editable snapshots. Supply subject, CTA and image alternatives independently. Each creative combination is available in the agent's allowed sending hours. Review the generated count before promotion. The limit is 256 actions per configuration, including combinations with sending hours. The repeat guard treats the same creative at different hours as the same content.
+
+Use `{{ decisioning.cta_text }}`, `{{ decisioning.cta_url }}` and `{{ decisioning.image_url }}` to place options in the body. Without a corresponding placeholder, the executor appends that selected CTA or image. Promotion reuses learned state for unchanged actions when the audience, split and learning context remain compatible. An outcome from an earlier publication retains its original attribution.
+
+The email performance panel uses the UTC send-date range and reports accepted sends, recorded deliveries, unique opens and clicks per send, bounces, unsubscribes and complaints by cohort. The learning report uses audience-based rates and the 24-hour genuine-click outcome. Email provider acceptance counts as a send. Providers can post subsequent delivery, bounce and complaint facts to `POST /api/decisioning/:id/email-receipts` using a workspace bearer token. Configure `BRAZE_DECISIONING_EMAIL_RECEIPT_TOKENS` as a JSON map of workspace IDs to names of server-side token environment variables. The body fields are `workspaceId`, `dispatchId`, `eventId` and `type` (`delivered`, `hard_bounce`, `soft_bounce` or `complained`). Provider retries reuse the original `eventId`.
+
+### Decisioning Studio Pro
+
+Set an action's destination to an active API-triggered Campaign or Canvas in the same workspace, with a matching message channel. The published action retains the destination ID. The native executor uses the destination's own audience, eligibility, subscriptions and delivery settings. A Canvas enrollment keeps the destination's routing and timing. Only an actual message on the bound channel is attributable to the decision. Canvas uses its own content and can also execute steps on other channels. The native email/SMS link and IAM receipt paths verify click provenance. For Push, use a business event or revenue objective when using a bound destination.
+
+Authored and bound messages can reference `offer_id`, `item_id`, `decision_id` and `dispatch_id` via Campaign `api_trigger_properties` or Canvas `canvas_entry_properties`. Keep the dispatch ID when recording downstream business events for precise attribution. Each finalized outcome retains the action, destination, dispatch, version and cohort identifiers.
+
+Configure a warehouse source on the Web and ML worker processes using the same server-side settings. `BRAZE_DECISIONING_FEATURE_SOURCES` maps workspace IDs to an HTTPS adapter configuration. For example:
+
+```sh
+export BRAZE_DECISIONING_FEATURE_SOURCES='{"local":{"name":"Warehouse","url":"https://data.example.test/features","tokenEnv":"BRAZE_DECISIONING_WAREHOUSE_TOKEN","intervalMinutes":60}}'
+export BRAZE_DECISIONING_OUTCOME_TOKENS='{"local":"BRAZE_DECISIONING_EXPORT_TOKEN"}'
+```
+
+Supply the named secrets through the deployment environment. In Pro, create Warehouse feature mappings from source fields to local feature keys, promote and launch the configuration. The ML worker syncs due agents. The detail page also shows the sync state and provides a manual sync. The adapter receives a bearer-authenticated GET with `workspaceId`, `agentId`, `limit` and a `cursor` when continuing. Its JSON response contains `rows`, `nextCursor` and optional `hasMore`. Each row contains `userId`, `observedAt` (ISO time) and `values` (a map of mapped source fields to numbers or null). Newer observations replace older ones. A null value will use the mapped default at decision time.
+
+Pull finalized outcomes with `GET /api/decisioning/:id/outcomes?workspaceId=local&cursor=0&limit=100` and the workspace export credential. Save `nextCursor` after consuming each page, including pages with no visible rows, and use `hasMore` to continue. The HTTPS feature adapter and outcome export can run with a warehouse or ingestion service chosen by the deployment operator.
 
 ## Containers and persistence
 
@@ -122,7 +147,9 @@ Set provider credentials and explicitly enable delivery only when ready to send.
 - [Item Recommendations](https://www.braze.com/docs/user_guide/brazeai/item_recommendations/)
 - [Use Recommendations](https://www.braze.com/docs/user_guide/brazeai/item_recommendations/using_recommendations)
 - [Decisioning Studio Go Setup](https://www.braze.com/docs/user_guide/brazeai/decisioning_studio_go/setup)
+- [Decisioning Studio Go Creative Setup](https://www.braze.com/docs/user_guide/brazeai/decisioning_studio_go/creative_setup)
 - [Decisioning Studio Go Reporting](https://www.braze.com/docs/user_guide/brazeai/decisioning_studio_go/reporting)
+- [Decisioning Studio Pro Orchestration Setup](https://www.braze.com/docs/user_guide/brazeai/decisioning_studio/orchestration_setup)
 - [Decisioning Studio Pro Multi-channel Scenarios](https://www.braze.com/docs/user_guide/example_library/decisioning_studio/multi_channel)
 
 Acceptance commands and their observed results are recorded separately in the verification report. No test result or container startup is implied by this manual.

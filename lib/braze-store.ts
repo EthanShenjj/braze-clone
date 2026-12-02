@@ -22,6 +22,7 @@ import { migrateSubscriptionGroupNames } from "./subscription-group-migration";
 import { emailPreferenceCampaignDefaults, normalizeEmailPreferences, validateEmailPreferences, type EmailPreferences } from "./email-preferences";
 import { renderBrazeLiquid,workspaceContentBlockHtml,recommendationLiquidObject } from "./email-liquid";
 import {initializeDecisioning,isLocalDecisioningAgent,requireAgent as requireLocalDecisioningAgent,version as localDecisioningVersion,enrollDecisioningMember,decisioningMembershipSQL} from "./decisioning-store";
+import {initializeDecisioningWarehouse} from './decisioning-warehouse-data';
 import {initializeMLCommon} from "./ml-common";
 import {initializeRecommendations,resolveRecommendationItems} from "./recommendation-store";
 import { smsIssues, smsMetrics, smsPreview } from "./sms-model";
@@ -95,15 +96,16 @@ let database: DatabaseSync | undefined;
 function now() { return new Date().toISOString(); }
 export function messagePublicOrigin(){const host=process.env.VERCEL_PROJECT_PRODUCTION_URL??process.env.VERCEL_URL;return (process.env.BRAZE_PUBLIC_URL??(host?`https://${host}`:"http://localhost:3100")).replace(/\/$/,"");}
 export function messageShortLinkPlaceholder(){return `${messagePublicOrigin()}/api/message-links/res_0000000000000000`;}
-export function shortenMessageLink(url:string,campaignId:string,userId:string,nodeId?:string,test=false,runtimeDispatchId?:string){
+export function shortenMessageLink(url:string,campaignId:string,userId:string,nodeId?:string,test=false,runtimeDispatchId?:string,decisioning?:Record<string,unknown>,canvasRunId?:string){
   if(!/^https?:\/\//i.test(url))throw new Error("Only HTTP and HTTPS links can be shortened.");
-  const existing=listResources("message-links").find(r=>r.data.campaignId===campaignId&&r.data.userId===userId&&r.data.url===url&&r.data.nodeId===nodeId&&Boolean(r.data.test)===test&&r.data.runtimeDispatchId===runtimeDispatchId);
-  const record=existing??createResource({type:"message-links",name:"Message link",status:"Active",data:{campaignId,userId,url,nodeId,runtimeDispatchId,...(test?{test:true}:{})}});
+  const trackedRun=decisioning?canvasRunId:undefined;
+  const existing=listResources("message-links").find(r=>r.data.campaignId===campaignId&&r.data.userId===userId&&r.data.url===url&&r.data.nodeId===nodeId&&Boolean(r.data.test)===test&&r.data.runtimeDispatchId===runtimeDispatchId&&r.data.canvasRunId===trackedRun);
+  const record=existing??createResource({type:"message-links",name:"Message link",status:"Active",data:{campaignId,userId,url,nodeId,runtimeDispatchId,decisioning,canvasRunId:trackedRun,...(test?{test:true}:{})}});
   return `${messagePublicOrigin()}/api/message-links/${record.id}`;
 }
 export function followMessageLink(id:string){
  const resource=getResource(id);if(!resource||resource.type!=='message-links'||resource.status!=='Active')return null;const url=String(resource.data.url);if(!/^https?:\/\//i.test(url))return null;
- const ownerId=String(resource.data.campaignId);if(getCampaign(ownerId)||getCanvas(ownerId))recordExternalEvent(ownerId,{userId:String(resource.data.userId),event:'clicked',attributes:{linkId:id,url,nodeId:resource.data.nodeId,runtimeDispatchId:resource.data.runtimeDispatchId,test:resource.data.test===true}});
+ const ownerId=String(resource.data.campaignId);if(getCampaign(ownerId)||getCanvas(ownerId))recordExternalEvent(ownerId,{userId:String(resource.data.userId),event:'clicked',attributes:{linkId:id,url,nodeId:resource.data.nodeId,runtimeDispatchId:resource.data.runtimeDispatchId,decisioning:resource.data.decisioning,test:resource.data.test===true}});
  return url;
 }
 export function predictiveDatabase() { return db(); }
@@ -239,6 +241,12 @@ function db() {
   initializePredictive(database);
   initializeRecommendations(database);
   initializeDecisioning(database);
+  initializeDecisioningWarehouse(database);
+  database.exec(`CREATE TABLE IF NOT EXISTS decisioning_canvas_runs(
+    dispatch_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL, canvas_id TEXT NOT NULL, run_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL, channel TEXT NOT NULL, metadata_json TEXT NOT NULL
+  )`);
   return database;
 }
 
@@ -1033,11 +1041,11 @@ export function previewCampaignDeliveryTimes(campaign:MessageDraft,channel=campa
  result.bins=[...bins.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([at,users])=>({at,users}));return result;
 }
 function isCampaignUserEligible(campaign:MessageDraft,userId:string){const query=configuredAudienceSQL(campaign),group=String(campaign.config?.subscriptionGroupId??"");subscriptionGroupForChannel(group,campaign.channel as Channel,String(campaign.config?.workspaceId??"local"));const row=db().prepare(`SELECT u.* FROM users u ${group?"LEFT JOIN subscription_group_memberships m ON m.user_id=u.id AND m.group_id=?":""} WHERE (${query.sql}) AND u.id=? AND u.reachable=1 AND ${subscriptionCondition(campaign.channel as Channel,String(campaign.config?.subscribeEligibility??"subscribed"),group)}`).get(...(group?[group]:[]),...query.values,userId) as Record<string,unknown>|undefined;if(!row||heldByGlobalControl(userId,globalControlSettings(String(campaign.config?.workspaceId??"local")),campaign.config?.tags,campaign.channel as Channel))return false;const email=String(row.email).toLowerCase();return !legacySuppressionEntries(String(campaign.config?.workspaceId??"local")).some(entry=>email===entry||email.endsWith(`@${entry}`))&&!audienceSuppressionMatches(userId,{workspaceId:String(campaign.config?.workspaceId??"local"),channel:campaign.channel,tags:campaign.config?.tags}).length;}
-export function decisioningChannelEligible(workspaceId:string,userId:string,channel:'email'|'sms'|'push'|'iam',subscriptionGroupId=''){
+export function decisioningChannelEligible(workspaceId:string,userId:string,channel:'email'|'sms'|'push'|'iam',subscriptionGroupId='',destination?:{campaign?:CampaignRecord;tags?:string[]}){
  const profile=getUser(userId);if(!profile||String(userProfileWorkspace(profile))!==workspaceId)return false;
  if(channel==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email))return false;
  if(channel==='sms'&&(!subscriptionGroupId||!/^\+\d{8,15}$/.test(String(profile.attributes.phone??profile.attributes.phone_number??''))))return false;
- try{return isCampaignUserEligible({channel,config:{workspaceId,subscriptionGroupId:subscriptionGroupId||undefined,controlGroup:0,subscribeEligibility:'subscribed'}},userId);}catch{return false;}
+ try{return isCampaignUserEligible(destination?.campaign??{channel,config:{workspaceId,subscriptionGroupId:subscriptionGroupId||undefined,controlGroup:0,subscribeEligibility:'subscribed',tags:destination?.tags}},userId);}catch{return false;}
 }
 function materializeSdkMessage(message:MessageDraft,userId:string,payload:unknown,campaignId:string,variantId:string,force=false){
   const values=objectValue(message.config?.channelValues);if(message.channel==="content"&&values.creationMode!=="launch"&&!force)return null;
@@ -1570,7 +1578,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
     return { campaign, run: { id: latest?.id ?? "existing", eligible: latest?.eligible_count ?? 0, delivered: latest?.delivered_count ?? 0, failed: latest?.failed_count ?? 0, alreadyLaunched: true } };
   }
   const issues = [...campaignValidationIssues(campaign), ...(campaign.channel === "email" ? emailVariantSendingIssues(campaign, getEmailPreferences().data) : [])];
-  if(!runtimeUserId)assertWorkspaceApproval("campaign", approvedParentId ?? id);
+  if(!runtimeUserId||campaign.schedule==='API-triggered'&&campaign.config.decisioning)assertWorkspaceApproval("campaign", approvedParentId ?? id);
   if (issues.length) throw new Error(issues.join(" "));
   if(campaign.status==="Archived")throw new Error("Archived Campaigns cannot be launched.");
   assertCampaignSubscriptionCapabilities(campaign);
@@ -1639,6 +1647,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
     let eventData: Record<string, unknown> = { runId,runtimeDispatchId:campaign.config.runtimeDispatchId,decisioning:campaign.config.decisioning,workspaceId:frequencyContext.workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,cappedRuleIds:frequencyDecision.cappedRuleIds,...(audienceSuppressions.length?{reason:"audience_suppression_list",suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}),globalControlGeneration: globalSettings.enabled ? globalSettings.seed : null, globalControlCohort: userGlobalCohort(user.id, globalSettings) };
     const messageIndex=eventType==="delivered"?pickVariant(campaign,createHash("sha256").update(`${id}:${user.id}:variant`).digest().readUInt32BE(0)/0x100000000):0;
     const messageDraft=variantDraft(campaign,messageIndex);
+    if(campaign.config.decisioning)messageDraft.config={...messageDraft.config,runtimeDispatchId:campaign.config.runtimeDispatchId,decisioning:campaign.config.decisioning,triggerProperties:campaign.config.triggerProperties};
     eventData.variantId=campaignVariants(campaign)[messageIndex].id;
     if (experimentFlag && ["delivered", "control"].includes(eventType)) {
       const rollout = Number((campaign.config.channelValues as Record<string, unknown> | undefined)?.rollout ?? 50);
@@ -1669,7 +1678,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
       }
     }
     if (eventType === "delivered" && campaign.channel === "email") {
-      try { eventData = { ...eventData, simulated: true, message: prepareEmailMessage(messageDraft, user.id, "campaign",{dispatch_id:campaign.config.runtimeDispatchId??runId,...(campaign.config.decisioning?{decisioning:campaign.config.decisioning,event_properties:objectValue(campaign.config.triggerProperties)}:{})}) }; }
+      try { eventData = { ...eventData, simulated: true, message: prepareEmailMessage(messageDraft, user.id, "campaign",{dispatch_id:campaign.config.runtimeDispatchId??runId,...(campaign.config.decisioning?{decisioning:campaign.config.decisioning,event_properties:objectValue(campaign.config.triggerProperties),api_trigger_properties:objectValue(campaign.config.triggerProperties)}:{})}) }; }
       catch (error) { eventType = "failed"; eventData = { ...eventData, error: error instanceof Error ? error.message : "Email compilation failed" }; }
     }
     if (eventType === "delivered" && campaign.channel === "whatsapp") {
@@ -1681,7 +1690,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
       catch (cause) { eventType = "failed"; eventData = { ...eventData, error: cause instanceof Error ? cause.message : "LINE compilation failed." }; }
     }
     if(eventType==="delivered"&&campaign.channel==="sms"){
-      try{const userProfile=getUser(user.id),profile={...smsProfile(userProfile),message_name:campaignVariants(campaign)[messageIndex].name,message_api_id:campaignVariants(campaign)[messageIndex].id,dispatch_id:campaign.config.runtimeDispatchId??runId,decisioning:campaign.config.decisioning,event_properties:objectValue(messageDraft.config?.triggerProperties),api_trigger_properties:objectValue(messageDraft.config?.triggerProperties)};eventData={...eventData,simulated:true,message:compileSms(messageDraft,profile,url=>shortenMessageLink(url,id,user.id,undefined,false,String(campaign.config.runtimeDispatchId??runId)),smsWorkspaceVariables(String(messageDraft.config?.workspaceId??'local'),profile,id))};}catch(error){eventType="failed";eventData={...eventData,error:error instanceof Error?error.message:"SMS rendering failed."};}
+      try{const userProfile=getUser(user.id),profile={...smsProfile(userProfile),message_name:campaignVariants(campaign)[messageIndex].name,message_api_id:campaignVariants(campaign)[messageIndex].id,dispatch_id:campaign.config.runtimeDispatchId??runId,decisioning:campaign.config.decisioning,event_properties:objectValue(messageDraft.config?.triggerProperties),api_trigger_properties:objectValue(messageDraft.config?.triggerProperties)};eventData={...eventData,simulated:true,message:compileSms(messageDraft,profile,url=>shortenMessageLink(url,id,user.id,undefined,false,String(campaign.config.runtimeDispatchId??runId),campaign.config.decisioning?objectValue(campaign.config.decisioning):undefined),smsWorkspaceVariables(String(messageDraft.config?.workspaceId??'local'),profile,id))};}catch(error){eventType="failed";eventData={...eventData,error:error instanceof Error?error.message:"SMS rendering failed."};}
     }
     if(eventType==="delivered"&&["email","sms","whatsapp","push","line","banner","content","iam"].includes(campaign.channel)){
       try{
@@ -2099,6 +2108,15 @@ function canvasRecord(resource: ResourceRecord): CanvasRecord {
 }
 export function listCanvases(workspaceId="local") { return listResources("canvas").filter(resource=>String(resource.data.workspaceId??"local")===workspaceId).map(canvasRecord); }
 export function getCanvas(id: string) { const resource = canvasResource(id); return resource ? canvasRecord(resource) : null; }
+export function decisioningCanvasChannels(id:string,workspaceId:string){
+ const canvas=canvasResource(id);
+ if(!canvas||String(canvas.data.workspaceId??'local')!==workspaceId)return [];
+ try{
+  return resolveCanvasLinkedMessages(canvasGraph(canvas),workspaceId).nodes
+   .filter(node=>node.kind==='message'||node.kind==='optimizer')
+   .map(node=>({channel:String(node.config?.channel??'email'),subscriptionGroupId:String(node.config?.subscriptionGroupId??'')}));
+ }catch{return [];}
+}
 export function importCanvasBrowserDraft(input:unknown,workspaceId:string){
  const draft=objectValue(input),source=objectValue(draft.canvas);
  if(!workspaceId||String(source.workspaceId??'local')!==workspaceId)throw new Error('Import a browser draft from the selected workspace.');
@@ -2615,14 +2633,15 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
         db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,channel,userId,'suppressed',timestamp,JSON.stringify({canvasRunId:runId,nodeId:current.id,reason:'delivery_validation',behavior:delivery.deliveryFailure,simulated:true}));
         finishFrequencyDispatch(frequencyContext,false);if(delivery.deliveryFailure==='exit')return{completed:true,messages};current=graph.nodes.find(node=>node.id===routes[0]?.[1]);continue;
       }
-      let eventData: Record<string, unknown> = { canvasRunId: runId, nodeId: current.id, simulated: true, reason: listHeld?'audience_suppression_list':eligible ? undefined : "subscription_or_reachability",...(audienceSuppressions.length?{suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}) };
+      const decisioningFact=canvasDecisioningFact(workspaceId,canvasId,runId,userId,channel);
+      let eventData: Record<string, unknown> = { ...decisioningFact,canvasRunId: runId, nodeId: current.id, simulated: true, reason: listHeld?'audience_suppression_list':eligible ? undefined : "subscription_or_reachability",...(audienceSuppressions.length?{suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}) };
       let eventType = eligible ? frequencyHeld ? "frequency_capped" : quietActive?'quiet_hours_aborted':"delivered" : "suppressed";
       if(quietActive)eventData={...eventData,reason:'quiet_hours',simulated:true};
       eventData = { ...eventData,workspaceId:frequencyContext.workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,cappedRuleIds:frequencyDecision.cappedRuleIds, globalControlGeneration: globalSettings.enabled ? globalSettings.seed : null, globalControlCohort: userGlobalCohort(userId, globalSettings) };
       if(eventType==='delivered'&&channel==='sms'){
         try{
           const snapshot=normalizeSmsSnapshot({message:current.config?.message??'',subscriptionGroupId:groupId??'',values:{appendStop:false,...objectValue(current.config?.channelValues)}}),issues=[...smsCapabilityIssues(snapshot,group),...channelConfigurationIssues(smsSnapshotDraft(snapshot,workspaceId,canvasId))];if(issues.length)throw new Error(issues.join(' '));
-          const profile:Record<string,unknown>={...smsProfile(user),dispatch_id:frequencyContext.dispatchId,canvas_context:runtimeContext,canvas_entry_properties:entryProperties},message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,current!.id),smsWorkspaceVariables(workspaceId,profile,canvasId));
+          const profile:Record<string,unknown>={...smsProfile(user),dispatch_id:frequencyContext.dispatchId,canvas_context:runtimeContext,canvas_entry_properties:entryProperties},message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,current!.id,false,decisioningFact.runtimeDispatchId,decisioningFact.decisioning,runId),smsWorkspaceVariables(workspaceId,profile,canvasId));
           const capability=messageDeliveryCapability('sms');
           if(capability.enabled&&capability.configured){const to=String(profile.phone??profile.phone_number??'').replace(/[ ()-]/g,'');if(!/^\+[1-9]\d{7,14}$/.test(to))throw new Error('The user does not have a valid SMS phone number.');const job=createResource({type:'canvas-sms-deliveries',name:current.label,status:'Pending',data:{workspaceId,canvasId,runId,nodeId:current.id,userId,to,snapshot,frequencyContext,validateAudience:delivery.deliveryValidationEnabled,validateEntryAudience:Boolean(current.config?.deliveryValidation),deliverySettings:delivery,resumeNodeId:routes[0]?.[1]??null,context:runtimeContext,entryProperties,message,dueAt:timestamp}});eventType='queued';eventData={...eventData,message,jobId:job.id,simulated:false};}
           else{eventType='prepared';eventData={...eventData,message,simulated:true,delivery:{mode:'preview',status:'prepared',delivered:false,reason:capability.configured?'Live delivery is disabled.':'Connect an SMS provider to deliver messages.'}};}
@@ -2635,7 +2654,9 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
       if(eventType==='delivered'&&channel!=='sms'&&user){
        try{
         const config={...current.config,workspaceId,canvasRunId:runId,canvasNodeId:current.id,nodeId:current.id},draft:MessageDraft={id:canvasId,name:current.label,channel,subject:current.config?.subject,body:current.config?.message,config},profile={...user.attributes,user_id:user.id,first_name:user.firstName,email:user.email,country:user.country,dispatch_id:frequencyContext.dispatchId,canvas_context:runtimeContext,canvas_entry_properties:entryProperties};
-        const selected=pickVariant(draft,createHash('sha256').update(JSON.stringify([canvasId,current.id,userId])).digest().readUInt32BE(0)/4294967296),messageDraft=variantDraft(draft,selected),message=compileCanvasRuntimeMessage(messageDraft,user,profile),variantId=campaignVariants(draft)[selected]?.id??String(enrollment?.data.variantId??'');
+        const selected=pickVariant(draft,createHash('sha256').update(JSON.stringify([canvasId,current.id,userId])).digest().readUInt32BE(0)/4294967296),messageDraft=variantDraft(draft,selected);
+        messageDraft.config={...messageDraft.config,canvasRunId:runId,canvasNodeId:current.id,runtimeDispatchId:decisioningFact.runtimeDispatchId,decisioning:decisioningFact.decisioning};
+        const message=compileCanvasRuntimeMessage(messageDraft,user,profile),variantId=campaignVariants(draft)[selected]?.id??String(enrollment?.data.variantId??'');
         if(['iam','content','banner'].includes(channel)){
          const sdk=materializeSdkMessage(messageDraft,userId,message,canvasId,variantId,true);if(!sdk)throw new Error('This SDK message could not be materialized.');updateResource(sdk.id,{data:{...sdk.data,frequencyContext}});eventType='available';eventData={...eventData,message,sdkMessageId:sdk.id,variantId,simulated:false,delivery:{mode:'sdk',status:'available',delivered:false}};
         }else{
@@ -2728,7 +2749,19 @@ function canvasRuntimeAtomic<T>(action:()=>T):T{
  const name='canvas_runtime_'+(++canvasTransactionSerial);conn.exec('SAVEPOINT '+name);
  try{conn.exec('UPDATE canvas_runtime_write_lock SET version=version WHERE id=1');const result=action();conn.exec('RELEASE '+name);return result;}catch(error){conn.exec('ROLLBACK TO '+name+'; RELEASE '+name);throw error;}
 }
-type CanvasEntryOptions={at?:string;userIds?:string[];properties?:Record<string,unknown>;sourceKey?:string;activate?:boolean;ancestors?:string[]};
+type BoundDecisioningCanvas={workspaceId:string;agentId:string;decisionId:string;dispatchId:string;userId:string;channel:string;metadata:Record<string,unknown>};
+type CanvasEntryOptions={at?:string;userIds?:string[];properties?:Record<string,unknown>;sourceKey?:string;activate?:boolean;ancestors?:string[];decisioning?:BoundDecisioningCanvas};
+function canvasDecisioningFact(workspaceId:string,canvasId:string,runId:string,userId:string,channel:string){
+ const row=db().prepare('SELECT dispatch_id,metadata_json FROM decisioning_canvas_runs WHERE run_id=? AND workspace_id=? AND canvas_id=? AND user_id=? AND channel=?')
+  .get(runId,workspaceId,canvasId,userId,channel);
+ return row?{runtimeDispatchId:String(row.dispatch_id),decisioning:parseJson<Record<string,unknown>>(String(row.metadata_json),{})}:{};
+}
+export function decisioningCanvasRun(dispatchId:string,workspaceId:string,agentId:string,decisionId:string,canvasId:string,userId:string){
+ return db().prepare(`SELECT r.id,r.entered_count AS entered,r.completed_count AS completed
+  FROM decisioning_canvas_runs b JOIN canvas_runs r ON r.id=b.run_id AND r.canvas_id=b.canvas_id
+  WHERE b.dispatch_id=? AND b.workspace_id=? AND b.agent_id=? AND b.decision_id=? AND b.canvas_id=? AND b.user_id=?`)
+  .get(dispatchId,workspaceId,agentId,decisionId,canvasId,userId) as {id:string;entered:number;completed:number}|undefined;
+}
 function enterCanvasUsers(canvasId:string,options:CanvasEntryOptions={}):CanvasRun{
  const saved=canvasResource(canvasId);if(!saved)throw new Error('Save the Canvas draft before launching.');
  if(saved.status==='Archived')throw new Error('Archived Canvases cannot be launched.');
@@ -2779,6 +2812,11 @@ function enterCanvasUsers(canvasId:string,options:CanvasEntryOptions={}):CanvasR
   }).slice(0,canvasEntryCapacity(canvasId,wizard,timestamp)):[];
   const traces:Array<CanvasTrace&{variantId?:string}>=users.map(user=>{const variant=graph.variants?.length?canvasAssignedVariant(canvasId,user.id,graph.variants):null;if(graph.variants?.length&&!variant)throw new Error('Configure a valid Canvas variant distribution.');return{userId:user.id,steps:[],...(variant?{variantId:variant.id}:{})};});
   db().prepare('INSERT INTO canvas_runs VALUES(?,?,?,?,?,?,?,?)').run(runId,canvasId,timestamp,users.length,0,0,JSON.stringify({...graph,wizard}),JSON.stringify(traces));
+  if(options.decisioning){
+   const decision=options.decisioning;
+   db().prepare('INSERT INTO decisioning_canvas_runs VALUES(?,?,?,?,?,?,?,?,?)')
+    .run(decision.dispatchId,decision.decisionId,decision.workspaceId,decision.agentId,canvasId,runId,decision.userId,decision.channel,JSON.stringify(decision.metadata));
+  }
   let messages=0,completed=0;
   for(const trace of traces){
    state.insertIfAbsent('enrollment',workspaceId,canvasId,[runId,trace.userId],{runId,userId:trace.userId,variantId:trace.variantId,entryProperties:options.properties??{},ancestors:options.ancestors??[],enteredAt:timestamp,sourceKey},'Processing');
@@ -2798,6 +2836,27 @@ export function triggerCanvas(canvasId:string,userIds:string[],properties:Record
  if(!Array.isArray(userIds)||!userIds.length||userIds.some(id=>typeof id!=='string'||!id))throw new Error('Provide at least one valid user ID.');
  if(!properties||typeof properties!=='object'||Array.isArray(properties))throw new Error('Entry properties must be a JSON object.');
  return enterCanvasUsers(canvasId,{userIds,properties,sourceKey:'api:'+requestId,at});
+}
+/** Only a claimed Pro decision can attach attribution to a native Canvas run. */
+export function triggerDecisioningCanvas(canvasId:string,decision:BoundDecisioningCanvas,properties:Record<string,unknown>){
+ return canvasRuntimeAtomic(()=>{
+  const conn=db(),canvas=getCanvas(canvasId);
+  if(canvas?.workspaceId!==decision.workspaceId||canvas.status!=='Active'||canvas.wizard.entry.type!=='api')
+   throw new Error('Choose an active API-triggered Canvas in this workspace.');
+  const prior=decisioningCanvasRun(decision.dispatchId,decision.workspaceId,decision.agentId,decision.decisionId,canvasId,decision.userId);
+  if(prior)return prior;
+  const row=conn.prepare(`SELECT d.action_json,v.config_json FROM decisioning_decisions d
+   JOIN decisioning_versions v ON v.id=d.version_id AND v.workspace_id=d.workspace_id AND v.agent_id=d.agent_id
+   JOIN resources a ON a.id=d.agent_id AND a.status='Active' AND json_extract(a.data_json,'$.versionId')=d.version_id
+   WHERE d.state='sending' AND d.lease_until>? AND d.id=? AND d.workspace_id=? AND d.agent_id=? AND d.user_id=? AND d.dispatch_id=? AND d.expected_campaign_id=?`)
+   .get(now(),decision.decisionId,decision.workspaceId,decision.agentId,decision.userId,decision.dispatchId,canvasId);
+  const action=parseJson<{channel?:string;destination?:{kind?:string;id?:string}}>(row?String(row.action_json):null,{});
+  const config=parseJson<{tier?:string;mode?:string}>(row?String(row.config_json):null,{});
+  if(config.tier!=='pro'||config.mode!=='real'||action.channel!==decision.channel||action.destination?.kind!=='canvas'||action.destination.id!==canvasId)
+   throw new Error('A claimed Pro decision is required to trigger this Canvas.');
+  const run=enterCanvasUsers(canvasId,{userIds:[decision.userId],properties,sourceKey:'decisioning:'+decision.dispatchId,decisioning:decision});
+  return {id:run.id,entered:run.entered,completed:run.completed};
+ });
 }
 function processCanvasSchedules(timestamp:string,limit:number){
  const state=new CanvasRuntimePersistence(db());let processed=0,entered=0;
@@ -2864,13 +2923,15 @@ async function processCanvasDeliveryJobs(timestamp:string,limit:number){
    if(frequency)finishFrequencyDispatch(frequency,false);
    const policy=frequencyPolicy(send),currentFrequency:FrequencyDispatch={...frequency,workspaceId,userId,entityType:'canvas',entityId:canvasId,channel,dispatchId:frequency?.dispatchId??row.id,timestamp,obey:policy.frequencyCapping,count:!policy.excludeFromFrequencyCount};
    if(!reserveFrequencyDispatch(currentFrequency).allowed){state.put('delivery',workspaceId,canvasId,keys,{completedAt:timestamp},'Frequency capped');resumeCanvasRuntimeJob(data,timestamp);results.push({id:row.id,status:'Frequency capped'});continue;}
-   const profile={...user.attributes,first_name:user.firstName,email:user.email,user_id:user.id,country:user.country,dispatch_id:currentFrequency.dispatchId,canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},message=compileCanvasRuntimeMessage(draft,user,profile),recipient=canvasRuntimeRecipient(channel,user);
+   const decisioningFact=canvasDecisioningFact(workspaceId,canvasId,String(data.runId),userId,channel);
+   const trackedDraft={...draft,config:{...draft.config,canvasRunId:String(data.runId),canvasNodeId:String(data.nodeId),runtimeDispatchId:decisioningFact.runtimeDispatchId,decisioning:decisioningFact.decisioning}};
+   const profile={...user.attributes,first_name:user.firstName,email:user.email,user_id:user.id,country:user.country,dispatch_id:currentFrequency.dispatchId,canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},message=compileCanvasRuntimeMessage(trackedDraft,user,profile),recipient=canvasRuntimeRecipient(channel,user);
    if(channel!=='webhook'&&!recipient)throw new Error(`The user has no ${channel} delivery address or device token.`);
-   const delivery=channel==='webhook'?await(async()=>{const result=await deliverManagedWebhook(normalizeWebhookVariants(draft)[0],{...webhookContext(user),canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},'en');if(!result.delivered)throw new Error('The configured webhook did not accept this request.');return{mode:'provider',status:'delivered',delivered:true};})():await dispatchPreparedMessage({...draft,config:{...draft.config,runtimeDispatchId:row.id}},recipient,message);
+   const delivery=channel==='webhook'?await(async()=>{const result=await deliverManagedWebhook(normalizeWebhookVariants(draft)[0],{...webhookContext(user),canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},'en');if(!result.delivered)throw new Error('The configured webhook did not accept this request.');return{mode:'provider',status:'delivered',delivered:true};})():await dispatchPreparedMessage({...trackedDraft,config:{...trackedDraft.config,runtimeDispatchId:row.id}},recipient,decisioningFact.decisioning?{...objectValue(message),decisioning:decisioningFact.decisioning}:message);
    finishFrequencyDispatch(currentFrequency,['accepted','delivered'].includes(delivery.status));
    canvasRuntimeUserExited(canvasId,userId,String(data.runId),timestamp);
    state.put('delivery',workspaceId,canvasId,keys,{delivery,message,completedAt:timestamp,error:null},delivery.status==='accepted'?'Accepted':delivery.status==='delivered'?'Completed':'Prepared');
-   const eventId=uid('evt'),eventData={workspaceId,canvasRunId:data.runId,nodeId:data.nodeId,jobId:row.id,frequencyDispatchId:currentFrequency.dispatchId,frequencyCounted:currentFrequency.count,variantId:data.variantId,message,delivery,simulated:delivery.mode==='preview'};
+   const eventId=uid('evt'),eventData={...decisioningFact,workspaceId,canvasRunId:data.runId,nodeId:data.nodeId,jobId:row.id,frequencyDispatchId:currentFrequency.dispatchId,frequencyCounted:currentFrequency.count,variantId:data.variantId,message,delivery,simulated:delivery.mode==='preview'};
    db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(eventId,canvasId,channel,userId,delivery.status,timestamp,JSON.stringify(eventData));
    resumeCanvasRuntimeJob(data,timestamp);ingestCanvasMessageFact({id:eventId,ownerId:canvasId,userId,channel,event:delivery.status,at:timestamp,data:eventData});results.push({id:row.id,status:delivery.status});
   }catch(error){if(frequency)finishFrequencyDispatch(frequency,false);const detail=error instanceof Error?error.message:'Canvas delivery failed.';state.put('delivery',workspaceId,canvasId,keys,{error:detail,failedAt:timestamp},'Failed');db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(uid('evt'),canvasId,String(data.channel),userId,'failed',timestamp,JSON.stringify({workspaceId,canvasRunId:data.runId,nodeId:data.nodeId,jobId:row.id,error:detail,delivered:false,simulated:false}));resumeCanvasRuntimeJob(data,timestamp,false,'Continued after the message failed.');results.push({id:row.id,status:'Failed',error:detail});}
@@ -2940,15 +3001,16 @@ export async function processCanvasSmsDeliveries(limit=100,at=now()){
    if(workspaceRateLimited(timestamp,otherProcessing.n,workspaceId)||canvasMessageRateLimited(canvasId,'sms',timestamp,job.id)||quietNow&&send.quietFallback==='next_available'){const minute=new Date(timestamp);minute.setUTCSeconds(0,0);const dueAt=quietNow?nextAllowedDeliveryTime(new Date(timestamp),quiet,zone).toISOString():new Date(minute.getTime()+60000).toISOString();updateResource(job.id,{status:'Pending',data:{...job.data,dueAt}});results.push({id:job.id,status:'Deferred'});continue;}
    if(quietNow){updateResource(job.id,{status:'Skipped',data:{...job.data,completedAt:timestamp,reason:'quiet_hours'}});resumeCanvasSmsDelivery(job,false,timestamp);results.push({id:job.id,status:'Skipped'});continue;}
    const snapshot=normalizeSmsSnapshot(job.data.snapshot),profile:Record<string,unknown>={...smsProfile(user),dispatch_id:frequencyContext.dispatchId,canvas_context:objectValue(job.data.context),canvas_entry_properties:objectValue(job.data.entryProperties)},issues=smsCapabilityIssues(snapshot,group);if(issues.length)throw new Error(issues.join(' '));
-   const message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,String(job.data.nodeId)),smsWorkspaceVariables(workspaceId,profile,canvasId)),to=String(profile.phone??profile.phone_number??'').replace(/[ ()-]/g,'');
+   const runId=String(job.data.runId),decisioningFact=canvasDecisioningFact(workspaceId,canvasId,runId,userId,'sms');
+   const message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,String(job.data.nodeId),false,decisioningFact.runtimeDispatchId,decisioningFact.decisioning,runId),smsWorkspaceVariables(workspaceId,profile,canvasId)),to=String(profile.phone??profile.phone_number??'').replace(/[ ()-]/g,'');
    if(!/^\+[1-9]\d{7,14}$/.test(to))throw new Error('The user does not have a valid SMS phone number.');
    const decision=reserveFrequencyDispatch(frequencyContext);
    if(!decision.allowed){updateResource(job.id,{status:'Frequency capped',data:{...job.data,completedAt:timestamp,cappedRuleIds:decision.cappedRuleIds}});db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,'sms',userId,'frequency_capped',timestamp,JSON.stringify({workspaceId,frequencyDispatchId:frequencyContext.dispatchId,canvasRunId:job.data.runId,nodeId:job.data.nodeId,cappedRuleIds:decision.cappedRuleIds}));resumeCanvasSmsDelivery(job,false,timestamp);results.push({id:job.id,status:'frequency_capped'});continue;}
-   const raw=smsSnapshotDraft(snapshot,workspaceId,canvasId),delivery=await dispatchPreparedMessage({...raw,config:{...raw.config,runtimeDispatchId:job.id,nodeId:String(job.data.nodeId),canvasNodeId:String(job.data.nodeId),canvasRunId:String(job.data.runId)}},to,message);
+   const raw=smsSnapshotDraft(snapshot,workspaceId,canvasId),delivery=await dispatchPreparedMessage({...raw,config:{...raw.config,runtimeDispatchId:job.id,nodeId:String(job.data.nodeId),canvasNodeId:String(job.data.nodeId),canvasRunId:runId}},to,decisioningFact.decisioning?{...message,decisioning:decisioningFact.decisioning}:message);
    finishFrequencyDispatch(frequencyContext,["accepted","delivered"].includes(delivery.status));
    canvasRuntimeUserExited(canvasId,userId,String(job.data.runId),timestamp);
    updateResource(job.id,{status:delivery.status==='accepted'?'Accepted':delivery.mode==='preview'?'Prepared':'Completed',data:{...job.data,completedAt:timestamp,message,delivery}});
-   const eventId=uid('evt'),eventData={workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,jobId:job.id,canvasRunId:job.data.runId,nodeId:job.data.nodeId,message,delivery,simulated:delivery.mode==='preview'};db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(eventId,canvasId,'sms',userId,delivery.status,timestamp,JSON.stringify(eventData));resumeCanvasSmsDelivery(job,false,timestamp);ingestCanvasMessageFact({id:eventId,ownerId:canvasId,userId,channel:'sms',event:delivery.status,at:timestamp,data:eventData});results.push({id:job.id,status:delivery.status});
+   const eventId=uid('evt'),eventData={...decisioningFact,workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,jobId:job.id,canvasRunId:runId,nodeId:job.data.nodeId,message,delivery,simulated:delivery.mode==='preview'};db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(eventId,canvasId,'sms',userId,delivery.status,timestamp,JSON.stringify(eventData));resumeCanvasSmsDelivery(job,false,timestamp);ingestCanvasMessageFact({id:eventId,ownerId:canvasId,userId,channel:'sms',event:delivery.status,at:timestamp,data:eventData});results.push({id:job.id,status:delivery.status});
   }catch(error){finishFrequencyDispatch(frequencyContext,false);const detail=error instanceof Error?error.message:'SMS delivery failed.';updateResource(job.id,{status:'Failed',data:{...job.data,error:detail,completedAt:timestamp}});db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,'sms',userId,'failed',timestamp,JSON.stringify({workspaceId,canvasRunId:job.data.runId,jobId:job.id,nodeId:job.data.nodeId,error:detail,delivered:false,simulated:false}));resumeCanvasSmsDelivery(job,false,timestamp);results.push({id:job.id,status:'Failed'});}
  }
  return{processed:results.length,results};
@@ -3582,7 +3644,7 @@ export function prepareEmailMessage(message: { id?: string; subject?: string; bo
   const user = getUser(userId); const profile = { ...user?.attributes, user_id: user?.id, subscribed: user?.subscribed, first_name: user?.firstName, email: user?.email, country: user?.country, ...custom };
   const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
   const base = (process.env.BRAZE_PUBLIC_URL ?? (deploymentHost ? `https://${deploymentHost}` : "http://localhost:3100")).replace(/\/$/, "");
-  const trackingScope={nodeId:message.config?.canvasNodeId??message.config?.nodeId,test:kind==='test',seed:kind==='seed',runtimeDispatchId:message.config?.runtimeDispatchId,decisioning:message.config?.decisioning};
+  const trackingScope={nodeId:message.config?.canvasNodeId??message.config?.nodeId,canvasRunId:message.config?.canvasRunId,test:kind==='test',seed:kind==='seed',runtimeDispatchId:message.config?.runtimeDispatchId,decisioning:message.config?.decisioning};
   const subscriptionIdentity = { userId: linkUserId, previewOnly: kind === "test" && !linkUserId, expiresAt: Date.now() + 30 * 86400000 };
   const unsubscribe = createResource({ type: "email-subscription-token", name: "Email subscription link", data: { ...subscriptionIdentity, campaignId: message.id, ...trackingScope, action: "unsubscribe" } });
   const optIn = createResource({ type: "email-subscription-token", name: "Email opt-in link", data: { ...subscriptionIdentity, action: "optIn" } });
@@ -3606,9 +3668,11 @@ export function prepareEmailMessage(message: { id?: string; subject?: string; bo
   const attachments=((message.config?.emailAttachments??[]) as Array<{name:string;url:string;mime?:string;content?:string;size?:number}>).map(file=>{const id=/^\/api\/message-assets\/([^/?]+)$/.exec(file.url)?.[1],asset=id?getResource(id):null;return asset?.type==="message-assets"?{...file,mime:String(asset.data.mime),size:Number(asset.data.size),content:String(asset.data.base64)}:file;});
   if(String(message.body).includes("nps_url")){const token=createResource({type:"nps-token",name:"NPS response",data:{campaignId:message.id,userId:linkUserId,expiresAt:Date.now()+30*86400000}});Object.assign(profile,{nps_url:`${base}/api/messages/nps?token=${token.id}`});}
   return compileWorkspaceEmail(message, preferences, { profile, kind, attachments, unsubscribeUrl, optInUrl, pixelUrl: `${base}/api/email-tracking/${unsubscribe.id}?event=opened`, render: source => resolveLiquidPreview(source, { ...profile, unsubscribe_url: unsubscribeUrl, unsubscribe_link: unsubscribeUrl, optin_url: optInUrl, opt_in_url: optInUrl }, "en", workspace, true), trackLink: (url, alias) => {
-    const existing = listResources("link-aliases").find(row => row.name === alias && row.status === "Active" && row.data.campaignId === message.id);
-    if (!existing) return url;
-    const token = createResource({ type: "email-tracking-token", name: alias, data: { userId: linkUserId, campaignId: existing.data.campaignId,...trackingScope, alias, url, expiresAt: Date.now() + 30 * 86400000 } });
+    const existing = listResources("link-aliases").find(row => row.name === alias && row.data.campaignId === message.id);
+    const nodeTracking=kind==='campaign'&&typeof message.id==='string'&&typeof trackingScope.canvasRunId==='string'&&
+      typeof trackingScope.runtimeDispatchId==='string'&&canvasDecisioningFact(workspaceId,message.id,trackingScope.canvasRunId,userId,'email').runtimeDispatchId===trackingScope.runtimeDispatchId;
+    if(existing?existing.status!=='Active':!nodeTracking)return url;
+    const token = createResource({ type: "email-tracking-token", name: alias, data: { userId: linkUserId, campaignId: message.id,...trackingScope, alias, url, expiresAt: Date.now() + 30 * 86400000 } });
     return `${base}/api/email-tracking/${token.id}?event=clicked`;
   } });
 }

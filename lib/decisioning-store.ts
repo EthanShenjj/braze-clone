@@ -25,6 +25,8 @@ export function initializeDecisioning(db:DatabaseSync){
  CREATE TABLE IF NOT EXISTS decisioning_rewards(workspace_id TEXT NOT NULL,agent_id TEXT NOT NULL,event_id TEXT NOT NULL,decision_id TEXT NOT NULL,occurred_at TEXT NOT NULL,value REAL NOT NULL,PRIMARY KEY(workspace_id,agent_id,event_id));
  CREATE INDEX IF NOT EXISTS decisioning_reward_decision ON decisioning_rewards(decision_id);
  CREATE TABLE IF NOT EXISTS decisioning_policies(version_id TEXT NOT NULL,workspace_id TEXT NOT NULL,agent_id TEXT NOT NULL,action_id TEXT NOT NULL,generation INTEGER NOT NULL,state_json TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(version_id,action_id,generation));
+ CREATE TABLE IF NOT EXISTS decisioning_policy_lineage(version_id TEXT NOT NULL,action_id TEXT NOT NULL,source_version_id TEXT NOT NULL,PRIMARY KEY(version_id,action_id));
+ CREATE INDEX IF NOT EXISTS decisioning_policy_agent_generation ON decisioning_policies(workspace_id,agent_id,generation);
  CREATE TABLE IF NOT EXISTS decisioning_features(workspace_id TEXT NOT NULL,agent_id TEXT NOT NULL,user_id TEXT NOT NULL,feature_key TEXT NOT NULL,value REAL NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(workspace_id,agent_id,user_id,feature_key));
  CREATE TABLE IF NOT EXISTS decisioning_worker_state(agent_id TEXT PRIMARY KEY,last_scan TEXT,error TEXT);
  CREATE TABLE IF NOT EXISTS decisioning_dispatch_turn(agent_id TEXT PRIMARY KEY,turn INTEGER NOT NULL);
@@ -88,8 +90,21 @@ export function decisioningMembershipSQL(db:DatabaseSync,agentId:string,values:S
  return "(EXISTS(SELECT 1 FROM decisioning_members dm WHERE dm.workspace_id=? AND dm.agent_id=? AND dm.user_id=u.id) OR EXISTS(SELECT 1 FROM decisioning_audience_members dd WHERE dd.workspace_id=? AND dd.agent_id=? AND dd.epoch=? AND dd.user_id=u.id))";
 }
 export function armFor(db:DatabaseSync,ws:string,agent:string,v:string,action:string,size:number):Arm{
- const row=db.prepare('SELECT state_json FROM decisioning_policies WHERE workspace_id=? AND agent_id=? AND version_id=? AND action_id=? ORDER BY generation DESC LIMIT 1').get(ws,agent,v,action);
+ const row=db.prepare('SELECT state_json FROM decisioning_policies WHERE workspace_id=? AND agent_id=? AND version_id=? AND action_id=? ORDER BY generation DESC LIMIT 1').get(ws,agent,policySource(db,v,action),action);
  return row?readArm(String(row.state_json),size):newArm(size);
 }
-export function generation(db:DatabaseSync,v:string){return Number(db.prepare('SELECT COALESCE(MAX(generation),0) n FROM decisioning_policies WHERE version_id=?').get(v)!.n);}
+export function policySource(db:DatabaseSync,versionId:string,actionId:string){
+ const inherited=db.prepare('SELECT source_version_id FROM decisioning_policy_lineage WHERE version_id=? AND action_id=?').get(versionId,actionId);
+ return inherited?String(inherited.source_version_id):versionId;
+}
+export function generation(db:DatabaseSync,v:string){
+ return Number(db.prepare(`SELECT COALESCE(MAX(p.generation),0) n FROM decisioning_policies p
+  WHERE p.version_id=? OR EXISTS(SELECT 1 FROM decisioning_policy_lineage l WHERE l.version_id=? AND l.source_version_id=p.version_id AND l.action_id=p.action_id)`).get(v,v)!.n);
+}
+export function policyObservations(db:DatabaseSync,workspaceId:string,agentId:string,versionId:string,actionIds:string[]){
+ return Number(db.prepare(`SELECT COALESCE(SUM((SELECT json_extract(p.state_json,'$.n') FROM decisioning_policies p
+  WHERE p.workspace_id=? AND p.agent_id=? AND p.version_id=COALESCE(l.source_version_id,?) AND p.action_id=a.value
+  ORDER BY p.generation DESC LIMIT 1)),0) n
+  FROM json_each(?) a LEFT JOIN decisioning_policy_lineage l ON l.version_id=? AND l.action_id=a.value`).get(workspaceId,agentId,versionId,JSON.stringify(actionIds),versionId)!.n);
+}
 export function scopedId(prefix:string){return prefix+'_'+randomUUID();}

@@ -1,11 +1,13 @@
 import 'server-only';
+import {isDeepStrictEqual} from 'node:util';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
 import {predictiveDatabase} from './braze-store';
 import {parseAudienceCsv} from './audience-import-model';
-import {decisioningCampaignId,dispatchDecision,type DecisionDispatchInput,type DecisionDispatchResult} from './decisioning-dispatch';
+import {resolveGoActions} from './decisioning-creatives';
+import {decisioningCampaignId,decisioningDestinations,dispatchDecision,type DecisionDispatchInput,type DecisionDispatchResult} from './decisioning-dispatch';
 import {mlAtomic,mlRevision,MLRuntimeError,mlWorkerStatus,mlWorkspace} from './ml-common';
 import {configIssues,defaultDecisioningConfig,type DecisioningConfig,type DecisioningAction} from './decisioning-model';
-import {armFor,engineId,expected,generation,listAgents,profile,requireAgent,scope,scopedId,version,writeAgent,enrollDecisioningMember,type Agent,type DecisionRow} from './decisioning-store';
+import {armFor,engineId,expected,generation,listAgents,policyObservations,policySource,profile,requireAgent,scope,scopedId,version,writeAgent,enrollDecisioningMember,type Agent,type DecisionRow} from './decisioning-store';
 import {actionVector,audienceHash,candidates,genuine,metricKey,referenceIssues,smsGroups,snapshotAudience,syncFeedback} from './decisioning-data';
 import {bucket,choose,cohortFor,DAY,newArm,probabilities,readArm,scoreArm,updateArm,type Cohort,type Arm} from './decisioning-engine';
 type Input=Record<string,unknown>;
@@ -23,7 +25,7 @@ function readDraft(input:Input,existing?:Agent){
 }
 export function listDecisioning(workspaceId:string){
  const ws=mlWorkspace(workspaceId),conn=db(),worker=mlWorkerStatus(conn,'decisioning'),ml=mlWorkerStatus(conn,'ml');
- return {agents:listAgents(conn,ws),segments:conn.prepare(`SELECT id,name FROM resources WHERE type='segments' AND status<>'Archived' AND ${scope}=? ORDER BY name`).all(ws),subscriptionGroups:smsGroups(conn,ws),runtime:{available:!process.env.VERCEL,workerActive:worker.active,mlWorkerActive:ml.active,deliveryEnabled:process.env.MESSAGE_DELIVERY_ENABLED==='true',error:process.env.VERCEL?'A persistent self-hosted worker is required.':worker.error??ml.error??null}};
+ return {agents:listAgents(conn,ws),segments:conn.prepare(`SELECT id,name FROM resources WHERE type='segments' AND status<>'Archived' AND ${scope}=? ORDER BY name`).all(ws),subscriptionGroups:smsGroups(conn,ws),destinations:decisioningDestinations(ws),runtime:{available:!process.env.VERCEL,workerActive:worker.active,mlWorkerActive:ml.active,deliveryEnabled:process.env.MESSAGE_DELIVERY_ENABLED==='true',error:process.env.VERCEL?'A persistent self-hosted worker is required.':worker.error??ml.error??null}};
 }
 export function createDecisioningDraft(input:Input){
  const ws=mlWorkspace(input.workspaceId),{config,name,description}=readDraft(input),conn=db(),id=scopedId('agent');
@@ -39,6 +41,18 @@ export function checkDecisioning(id:string,workspaceId:string){
  if(!issues.length)issues.push(...referenceIssues(conn,ws,a.data.config,id));return {valid:issues.length===0,issues};
 }
 function cancelScheduled(conn:DatabaseSync,id:string,reason:string){conn.prepare("UPDATE decisioning_decisions SET state='canceled',reason=? WHERE agent_id=? AND state='scheduled'").run(reason,id);}
+function carryCompatiblePolicies(conn:DatabaseSync,previousId:string,nextId:string,previous:DecisioningConfig,next:DecisioningConfig){
+ const sameLearningContext=next.mode==='real'&&previous.mode==='real'&&next.tier===previous.tier&&metricKey(next)===metricKey(previous)&&isDeepStrictEqual(next.features,previous.features);
+ if(!sameLearningContext)return;
+ const previousActions=new Map(resolveGoActions(previous).map(action=>[action.id,action]));
+ const carry=conn.prepare('INSERT INTO decisioning_policy_lineage VALUES(?,?,?)');
+ for(const action of resolveGoActions(next)){
+  const prior=previousActions.get(action.id);
+  if(prior&&isDeepStrictEqual({...prior,name:''},{...action,name:''})){
+   carry.run(nextId,action.id,policySource(conn,previousId,action.id));
+  }
+ }
+}
 export function promoteDecisioning(id:string,input:Input){
  const conn=db(),ws=mlWorkspace(input.workspaceId);return mlAtomic(conn,()=>{
   const a=requireAgent(conn,id,ws);expected(a,input.expectedUpdatedAt);requireEditable(a);
@@ -47,6 +61,7 @@ export function promoteDecisioning(id:string,input:Input){
   if(last?.audienceHash===hash&&JSON.stringify(last.config)===JSON.stringify(c))return a;
   const epoch=a.comparisonEpoch&&last?.audienceHash===hash?a.comparisonEpoch:scopedId('epoch'),v=scopedId('version');
   conn.prepare('INSERT INTO decisioning_versions VALUES(?,?,?,?,?,?,?)').run(v,ws,id,epoch,now(),JSON.stringify(c),hash);
+  if(last&&a.versionId&&epoch===a.comparisonEpoch)carryCompatiblePolicies(conn,a.versionId,v,last.config,c);
   a.data.versionId=v;a.data.comparisonEpoch=epoch;if(a.status==='Draft')a.status='Ready';
   cancelScheduled(conn,id,'A new configuration was promoted.');return writeAgent(conn,a);
  });
@@ -54,13 +69,14 @@ export function promoteDecisioning(id:string,input:Input){
 function simulate(conn:DatabaseSync,a:Agent,c:DecisioningConfig){
  if(c.mode!=='demo'||!a.versionId)throw new MLRuntimeError('Promote an isolated demo configuration before simulating.',409);
  const resultId=scopedId('simulation'),arms:Record<string,Arm>=Object.create(null),trace=[];
+ const actions=resolveGoActions(c);
  const old=conn.prepare('SELECT result_json FROM decisioning_demo_runs WHERE workspace_id=? AND agent_id=? AND version_id=? ORDER BY created_at DESC LIMIT 1').get(a.data.workspaceId,a.id,a.versionId);
- if(old){const state=JSON.parse(String(old.result_json)).arms as Record<string,Arm>;for(const action of c.actions){if(Object.hasOwn(state,action.id))arms[action.id]=readArm(JSON.stringify(state[action.id]),10+c.features.length);}}
+ if(old){const state=JSON.parse(String(old.result_json)).arms as Record<string,Arm>;for(const action of actions){if(Object.hasOwn(state,action.id))arms[action.id]=readArm(JSON.stringify(state[action.id]),10+c.features.length);}}
  let rewardTotal=0;for(let i=0;i<128;i++){
   const userId='demo-person-'+(i%32),cohort=cohortFor(a.comparisonEpoch!,userId,c.randomPercent),high=bucket([a.id,userId])>.5;
   const context={mail:{opened:high?20:0,clicked:high?9:0,delivered:20},custom:Object.fromEntries(c.features.map(f=>[f.key,high?1:-1]))};
-  const vectors=c.actions.map(ac=>actionVector(ac,context,{},c.features));
-  const scores=c.actions.map((ac,j)=>ac.channel==='none'?0:scoreArm(arms[ac.id]??=newArm(vectors[j].length),vectors[j])),weights=probabilities(scores,cohort),j=choose(weights,bucket([resultId,i,'pick'])),chosen=c.actions[j];
+  const vectors=actions.map(ac=>actionVector(ac,context,{},c.features));
+  const scores=actions.map((ac,j)=>ac.channel==='none'?0:scoreArm(arms[ac.id]??=newArm(vectors[j].length),vectors[j])),weights=probabilities(scores,cohort),j=choose(weights,bucket([resultId,i,'pick'])),chosen=actions[j];
   const reward=chosen.channel==='none'?0:Number(bucket([resultId,i,'response'])<(j%2===Number(high)?.8:.2));
   if(chosen.channel!=='none')arms[chosen.id]=updateArm(arms[chosen.id],vectors[j],reward);
   rewardTotal+=reward;trace.push({userId,cohort,actionId:chosen.id,probability:weights[j],reward});
@@ -140,6 +156,8 @@ function planAudience(conn:DatabaseSync,a:Agent,c:DecisioningConfig,at:string,li
  const oldest=new Date(Date.parse(at)-DAY).toISOString().slice(0,10),latest=new Date(Date.parse(at)+DAY).toISOString().slice(0,10);
  const cursor=String(conn.prepare('SELECT user_id FROM decisioning_planning_cursor WHERE workspace_id=? AND agent_id=? AND epoch=?').get(ws,a.id,a.comparisonEpoch!)?.user_id??'');
  const rows=conn.prepare(`SELECT day,user_id FROM decisioning_daily dd WHERE workspace_id=? AND agent_id=? AND epoch=? AND day BETWEEN ? AND ? AND (next_check_at IS NULL OR next_check_at<=? OR checked_version IS NOT ?) AND NOT EXISTS(SELECT 1 FROM decisioning_decisions d WHERE d.workspace_id=dd.workspace_id AND d.agent_id=dd.agent_id AND d.day=dd.day AND d.user_id=dd.user_id) ORDER BY CASE WHEN user_id>? THEN 0 ELSE 1 END,user_id,day DESC LIMIT ?`).all(ws,a.id,a.comparisonEpoch!,oldest,latest,at,a.versionId!,cursor,limit) as {day:string;user_id:string}[];
+ const actions=resolveGoActions(c);
+ const actionById=new Map(actions.map(action=>[action.id,action]));
  let planned=0,lastError:string|null=null;
  const nextHour=new Date((stamp+1)*3600000).toISOString();
  const checked=conn.prepare('UPDATE decisioning_daily SET checked_version=?,checked_hour=?,next_check_at=? WHERE workspace_id=? AND agent_id=? AND epoch=? AND day=? AND user_id=?');
@@ -151,11 +169,11 @@ function planAudience(conn:DatabaseSync,a:Agent,c:DecisioningConfig,at:string,li
  for(const row of rows){try{mlAtomic(conn,()=>{
   const fresh=requireAgent(conn,a.id,ws);if(fresh.status!=='Active'||fresh.versionId!==a.versionId)return;
   if(!profile(conn,ws,row.user_id)){mark(row,nextHour);return;}
-  const result=candidates(conn,a,c,row.user_id,at),allowed=result.candidates.filter(r=>r.probability>0);
+  const result=candidates(conn,a,c,row.user_id,at,'',actions),allowed=result.candidates.filter(r=>r.probability>0);
   const next=result.candidates.reduce((earliest,r)=>r.retryAt&&r.retryAt<earliest?r.retryAt:earliest,nextHour);
   mark(row,row.day<result.day?'9999-12-31T00:00:00.000Z':next);
   if(result.day!==row.day||!allowed.length)return;
-  const id=scopedId('decision'),dispatch=scopedId('dispatch'),choice=allowed[choose(allowed.map(r=>r.probability),bucket([id,'policy']))],action=c.actions.find(x=>x.id===choice.actionId)!;
+  const id=scopedId('decision'),dispatch=scopedId('dispatch'),choice=allowed[choose(allowed.map(r=>r.probability),bucket([id,'policy']))],action=actionById.get(choice.actionId)!;
   const inserted=conn.prepare(`INSERT OR IGNORE INTO decisioning_decisions(id,workspace_id,agent_id,version_id,epoch,day,user_id,cohort,created_at,due_at,dispatch_id,action_id,action_json,candidate_json,context_json,probability,policy_version,state,cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled',?)`).run(id,ws,a.id,a.versionId!,a.comparisonEpoch!,row.day,row.user_id,result.cohort,at,choice.dueAt!,dispatch,action.id,JSON.stringify(action),JSON.stringify(result.candidates),JSON.stringify({...result.context,x:choice.x,timeZone:result.timeZone}),choice.probability,generation(conn,a.versionId!),action.cost);
   planned+=Number(inserted.changes);
  });}catch(error){
@@ -276,8 +294,11 @@ export function processDecisioningLearning(options:{workspaceId?:string;limit?:n
    if(!exposure||at<exposure.horizon)return 'pending';
    const total=Number(conn.prepare('SELECT COALESCE(SUM(value),0) total FROM decisioning_rewards WHERE decision_id=? AND workspace_id=? AND agent_id=?').get(d.id,d.workspace_id,d.agent_id)?.total);
    const reward=c.objective.type==='click'||c.objective.type==='conversion'?Number(total>0):total;
-   const x=JSON.parse(d.context_json).x as number[],arm=armFor(conn,d.workspace_id,d.agent_id,d.version_id,d.action_id,x.length),next=updateArm(arm,x,reward),gen=generation(conn,d.version_id)+1;
-   conn.prepare('INSERT INTO decisioning_policies VALUES(?,?,?,?,?,?,?)').run(d.version_id,d.workspace_id,d.agent_id,d.action_id,gen,JSON.stringify(next),at);
+   const x=JSON.parse(d.context_json).x as number[];
+   const arm=armFor(conn,d.workspace_id,d.agent_id,d.version_id,d.action_id,x.length);
+   const next=updateArm(arm,x,reward),policyVersion=policySource(conn,d.version_id,d.action_id);
+   const gen=Number(conn.prepare('SELECT COALESCE(MAX(generation),0) n FROM decisioning_policies WHERE workspace_id=? AND agent_id=?').get(d.workspace_id,d.agent_id)!.n)+1;
+   conn.prepare('INSERT INTO decisioning_policies VALUES(?,?,?,?,?,?,?)').run(policyVersion,d.workspace_id,d.agent_id,d.action_id,gen,JSON.stringify(next),at);
    conn.prepare('UPDATE decisioning_decisions SET reward=?,trained_at=? WHERE id=? AND trained_at IS NULL').run(reward,at,d.id);return 'learned';
   });results.push({id:d.id,state});
  }catch(e){conn.prepare('UPDATE decisioning_decisions SET last_polled=? WHERE id=?').run(at,d.id);results.push({id:d.id,state:'Failed',error:logError(conn,d.agent_id,e)});}}
@@ -306,7 +327,7 @@ function reportFor(conn:DatabaseSync,a:Agent,c:DecisioningConfig){
   d.provisional||=(row.last_maturity!==null&&row.last_maturity>cutoff)||Date.parse(row.day+'T00:00:00Z')+(c.objective.horizonDays+1)*DAY>Date.parse(cutoff);d.uplift=uplift(d.AI,d.Random);days.set(row.day,d);
  }
  for(const m of Object.values(cohorts))m.rate=m.audience?m.reward/m.audience:null;
- const learned=generation(conn,v);
+ const learned=policyObservations(conn,ws,a.id,v,resolveGoActions(c).map(action=>action.id));
  return {stage:learned===0?'Collecting evidence':learned<100?'Learning':'Learning with 100+ mature outcomes',policyUpdates:learned,objective:c.objective.type,currency:c.objective.type==='revenue'?c.objective.currency:null,comparisonEpoch:a.comparisonEpoch,cohorts,uplift:uplift(cohorts.AI,cohorts.Random),daily:[...days.values()].slice(-180)};
 }
 export function getDecisioningReport(id:string,workspaceId:string){
