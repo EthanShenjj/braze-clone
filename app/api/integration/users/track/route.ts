@@ -9,8 +9,8 @@ export async function POST(request: Request) {
     if (attributes.length) authorizeIntegration(request, "users.track"); if (events.length) authorizeIntegration(request, "events.track"); if (purchases.length) authorizeIntegration(request, "purchases.track");
     const result = workspaceTransaction(() => {
       const profiles = attributes.length ? applyProfileRows(attributes) : { processed: 0 };
-      for (const row of events) trackProfileEvent({ userId: String(row.external_id), name: String(row.name ?? ""), properties: objectValue(row.properties) });
-      for (const row of purchases) trackProfileEvent({ userId: String(row.external_id), name: "purchase", productId: String(row.product_id ?? ""), price: Number(row.price), quantity: Number(row.quantity ?? 1), currency: String(row.currency ?? "USD"), properties: objectValue(row.properties) });
+      for (const row of events) trackProfileEvent({ userId: String(row.external_id), name: String(row.name ?? ""), source: row.source ?? (row.name === "ecommerce.order_placed" ? "order" : "custom"), createdAt: row.time, properties: objectValue(row.properties) });
+      for (const row of purchases) trackProfileEvent({ userId: String(row.external_id), name: "purchase", source: "purchase", createdAt: row.time, productId: String(row.product_id ?? ""), price: Number(row.price), quantity: Number(row.quantity ?? 1), currency: String(row.currency ?? "USD"), properties: objectValue(row.properties) });
       return { attributes_processed: profiles.processed, events_processed: events.length, purchases_processed: purchases.length };
     });
     return Response.json({ message: "success", ...result });

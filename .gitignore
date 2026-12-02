@@ -9,3 +9,7 @@ tests/artifacts
 *.tsbuildinfo
 
 __pycache__/
+.venv-predictive/
+.next-predictive*/
+
+.next-suite*/

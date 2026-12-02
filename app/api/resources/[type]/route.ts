@@ -5,14 +5,14 @@ export const runtime = "nodejs";
 // Merge history is written only by actual preview and merge operations.
 const mergeHistoryType='audience-merge-history';
 const canvasActionTypes=new Set(['canvas','canvas-test-runs','canvas-evaluations','canvas-runtime-subscriptions','canvas-runtime-state','canvas-delivery-jobs','canvas-connector-jobs','canvas-context','canvas-message-timing','canvas-send-time','canvas-sms-deliveries']);
-const actionOnly = new Set(["canvas-send-time", "canvas-context", "workspace-quiet-hours", "canvas-versions", "approval-requests", "user-events", "exports-log", "ingestion-runs", "transformation-runs", "agent-runs", "landing-page-submissions", "integration-api-keys", "promotion-code-allocations", "feature-assignments", "campaign-jobs", "sdk-messages", "message-assets", "message-links", "nps-token", "nps-responses", "survey-responses", "banner-dismissals", "webhook-retries", "webhook-hosts", "campaign-audience-calculations", "subscription-group-statistics", "subscription-group-metadata"]);
+const actionOnly = new Set(["recommendations", "ai-decisioning", "canvas-send-time", "canvas-context", "workspace-quiet-hours", "canvas-versions", "approval-requests", "user-events", "exports-log", "ingestion-runs", "transformation-runs", "agent-runs", "landing-page-submissions", "integration-api-keys", "promotion-code-allocations", "feature-assignments", "campaign-jobs", "sdk-messages", "message-assets", "message-links", "nps-token", "nps-responses", "survey-responses", "banner-dismissals", "webhook-retries", "webhook-hosts", "campaign-audience-calculations", "subscription-group-statistics", "subscription-group-metadata"]);
 
 export async function GET(request: Request, context: RouteContext<"/api/resources/[type]">) {
   const { type } = await context.params; const { searchParams } = new URL(request.url);
   if(canvasActionTypes.has(type))return Response.json({error:'Use the dedicated scoped Canvas endpoint.'},{status:403});
   if (["message-assets","nps-token","message-links","sdk-messages","banner-dismissals","webhook-retries","webhook-hosts","campaign-jobs","campaign-audience-calculations"].includes(type))return Response.json({error:"Use the dedicated message endpoint."},{status:403});
   if (type === "integration-api-keys") return Response.json({ error: "Use /api/workspace/api-keys to view redacted key metadata." }, { status: 400 });
-  const scope=searchParams.get("workspaceId")??searchParams.get("workspace");
+  const scope=searchParams.get("workspaceId")??searchParams.get("workspace")??(["recommendations","ai-decisioning"].includes(type)?"local":null);
   const records=listResources(type,searchParams.get("q")??"").filter(row=>scope===null||String(row.data.workspaceId??"local")===scope);
   return Response.json({ data:type==="webhook-credentials"?records.map(managedWebhookCredentialMetadata):records });
 }

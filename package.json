@@ -21,7 +21,13 @@
     "test:webhook": "node --experimental-strip-types --test tests/webhook-model.test.mjs",
     "start": "next start",
     "lint": "next lint",
-    "test:audience": "node --experimental-transform-types --test tests/audience-parity.test.mjs tests/audience-rule-schema.test.mjs tests/campaign-interactions.test.mjs tests/canvas-wizard-audience.test.mjs"
+    "test:audience": "node --experimental-transform-types --test tests/audience-parity.test.mjs tests/audience-rule-schema.test.mjs tests/campaign-interactions.test.mjs tests/canvas-wizard-audience.test.mjs",
+    "predictive:worker": "node --conditions=react-server --experimental-transform-types --import ./scripts/register-runtime.mjs ./scripts/predictive-worker.mjs",
+    "test:predictive": "node --experimental-transform-types --test tests/predictive-*.test.mjs",
+    "ml:worker": "node --conditions=react-server --experimental-transform-types --import ./scripts/register-runtime.mjs ./scripts/ml-worker.mjs",
+    "decisioning:worker": "node --conditions=react-server --experimental-transform-types --import ./scripts/register-runtime.mjs ./scripts/decisioning-worker.mjs",
+    "test:recommendations": "node --experimental-transform-types --test tests/recommendation-*.test.mjs",
+    "test:decisioning": "node --experimental-transform-types --test tests/decisioning-*.test.mjs"
   },
   "dependencies": {
     "@types/node": "^22.10.2",

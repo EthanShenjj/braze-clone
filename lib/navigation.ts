@@ -10,6 +10,10 @@ const routes: Record<string, string> = {
   audience: "/audience",
   content: "/content",
   analytics: "/analytics",
+  "predictive-events": "/analytics/predictive-events",
+  "predictive-churn": "/analytics/predictive-churn",
+  "item-recommendations": "/content/item-recommendations",
+  "ai-decisioning": "/decisioning_studio/agents/local",
   partners: "/partner-integrations",
   data: "/data-settings",
   settings: "/settings",
@@ -39,6 +43,10 @@ export function routeForPage(page: string) {
 }
 
 export function pageFromPath(pathname: string) {
+  if (/^\/analytics\/predictive-churn(?:\/|$)/.test(pathname)) return "predictive-churn";
+  if (/^\/content\/item-recommendations(?:\/|$)/.test(pathname)) return "item-recommendations";
+  if (/^\/decisioning_studio\/agents\/[^/]+(?:\/|$)/.test(pathname)) return "ai-decisioning";
+  if (/^\/analytics\/predictive-events(?:\/|$)/.test(pathname) || /^\/engagement\/predictions\/predictions\/[^/]+\/?$/.test(pathname)) return "predictive-events";
   if (/^\/engagement\/global_message_settings\/global-message-settings(?:\/[^/]+)?\/?$/.test(pathname)) return "frequency-capping-rules";
   if (/^\/engagement\/segmenter\/segment_insights(?:\/|$)/.test(pathname)) return "segment-insights";
   if (/^\/engagement\/segmenter\/(?:segmenter|edit)(?:\/|$)/.test(pathname) || pathname === "/audience/segments") return "segments";

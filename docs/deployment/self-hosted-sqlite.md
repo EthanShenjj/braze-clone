@@ -1,6 +1,6 @@
-# Self-hosted Canvas with persistent SQLite
+# Self-hosted Canvas and BrazeAI Suite with persistent SQLite
 
-This prepares one persistent-disk server running two processes: a Next.js web server and a Canvas worker. Both use `/app/data/braze.sqlite` on the same Docker named volume. No server has been created and no external deployment has been performed.
+Compose runs four services on one persistent-disk server. The `web` service runs Next.js, `worker` runs Canvas, `ml-worker` runs prediction, recommendations and policy learning, and `decisioning-worker` dispatches decisions. All four use `/app/data/braze.sqlite` on the same Docker named volume.
 
 ## Start on the future server
 
@@ -14,7 +14,7 @@ MESSAGE_DELIVERY_ENABLED=false
 CANVAS_WORKER_INTERVAL_MS=10000
 ```
 
-Add the existing provider/connector configuration when those features are needed. Compose supplies the database and heartbeat paths to both services; keep those shared paths unchanged. Environment files are excluded from the image. Build-time public Next.js settings are compiled into the image, so rebuild after changing them.
+Add the existing provider/connector configuration when those features are needed. Compose supplies the database and heartbeat paths to all services; keep those shared paths unchanged. The ML image installs pinned Python LightGBM and CPU PyTorch dependencies. Environment files are excluded from the image. Build-time public Next.js settings are compiled into the image, so rebuild after changing them.
 
 ```sh
 export BRAZE_ENV_FILE=/etc/braze-clone/runtime.env
@@ -27,12 +27,12 @@ curl --fail http://127.0.0.1:3100/api/health
 
 Port 3100 binds to loopback. Put the server's HTTPS reverse proxy in front of it when a hostname is available. `BRAZE_HTTP_PORT` changes the host port. The Docker image runs as UID/GID 1000 (`node`); a new named volume inherits the image directory's ownership.
 
-The worker starts before the web service and must pass its health check. `docker compose stop` and ordinary container/image replacements retain the named volume. `docker compose down -v` deletes it and is not part of the update procedure.
+The Canvas, ML and Decisioning workers must all pass their readiness checks before Compose starts the web service. `docker compose stop` and ordinary container/image replacements retain the named volume. `docker compose down -v` deletes it and is not part of the update procedure.
 
 ```sh
 docker compose build
 docker compose up -d
-docker compose logs --tail=100 worker web
+docker compose logs --tail=100 worker ml-worker decisioning-worker web
 ```
 
 ## Worker commands
@@ -77,7 +77,19 @@ docker compose exec worker node scripts/canvas-worker.mjs --health-check
 
 Health requires a live process, an `idle` or `running` state, no consecutive failed passes and a heartbeat at most 45 seconds old. `CANVAS_WORKER_HEALTH_STALE_MS` changes that threshold. A completed `--once` process deliberately leaves a `stopped` state and is not reported as a healthy daemon.
 
-Before a data migration, stop both services and back up the named volume. For an online backup, use SQLite's backup API or another SQLite-aware backup tool; copying only a live main database file can omit committed WAL data. Store backups outside the server's disk and verify restoration on a separate disposable database. To migrate an existing server-backed draft set, restore its SQLite data into this volume while both services are stopped. In the original browser and workspace, use **Import browser drafts** on the Canvas list to copy browser-only drafts to server storage. Imports are idempotent and retain the local originals; keep their exported graphs as an additional recovery copy.
+Before an offline backup or data migration, run `docker compose stop web worker ml-worker decisioning-worker` and back up the named volume. For an online backup, use SQLite's backup API or another SQLite-aware backup tool; copying only a live main database file can omit committed WAL data. Store backups outside the server's disk and verify restoration on a separate disposable database. To migrate an existing server-backed draft set, restore its SQLite data into this volume while all services are stopped. In the original browser and workspace, use **Import browser drafts** on the Canvas list to copy browser-only drafts to server storage. Imports are idempotent and retain the local originals; keep their exported graphs as an additional recovery copy.
+
+## Predictive Events worker
+
+The `ml-worker` service trains LightGBM classifiers, publishes versioned scores atomically and schedules full-model score updates and two-week retraining. The same worker updates recommendations and learns decision policies. The independent `decisioning-worker` handles dispatch while model training runs. See the [BrazeAI Suite operations guide](brazeai-suite.md) for native commands and model requirements.
+
+```sh
+docker compose logs --tail=100 ml-worker decisioning-worker
+docker compose exec ml-worker node scripts/ml-worker.mjs --health-check
+docker compose exec decisioning-worker node scripts/decisioning-worker.mjs --health-check
+```
+
+ML and Decisioning write `/app/data/ml-worker-health.json` and `/app/data/decisioning-worker-health.json` respectively. Their readiness checks require a live process, a heartbeat from the last 60 seconds and a ready service. Use `--liveness-check` for process health during initialization or a degraded pass. Inspect the worker logs for detailed errors. Manual `--once` passes write to a separate file by default. Dashboard status is based on the persisted daemon heartbeat. Scheduled prediction requires a persistent worker and SQLite volume.
 
 ## Validation in this workspace
 

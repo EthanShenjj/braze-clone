@@ -16,8 +16,8 @@ export async function POST(request: Request) {
     if(input.message_id&&input.receipt)return Response.json(sdkMessageReceipt(id,String(input.message_id),String(input.receipt)));
     const result = workspaceTransaction(() => {
       const profile = applyProfileRows([{ ...objectValue(input.attributes), external_id: id }]);
-      if (input.session === true) trackProfileEvent({ userId: id, name: "session_start", properties: { appId: app.id } });
-      if (input.event) trackProfileEvent({ userId: id, name: String(input.event), properties: { ...objectValue(input.properties), appId: app.id } });
+      if (input.session === true) trackProfileEvent({ userId: id, name: "session_start", source: "session", createdAt: input.time, properties: { appId: app.id } });
+      if (input.event) trackProfileEvent({ userId: id, name: String(input.event), source: input.source ?? "custom", createdAt: input.time, properties: { ...objectValue(input.properties), appId: app.id } });
       return profile;
     });
     return Response.json({ message: "success", ...result });

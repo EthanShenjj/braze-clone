@@ -1,4 +1,5 @@
 import "server-only";
+import {initializePredictive,listPredictiveModels,predictionRuleSQL} from "./predictive-store";
 import {frequencyPolicy} from "./frequency-capping-model";
 import {canvasWorkspaceRateLimited} from './canvas-workspace-rate';
 import {frequencySnapshot,saveFrequencySettings,validateFrequencyResource,validateFrequencyAssignment,reserveDispatch,finishDispatch,type FrequencyDispatch} from "./frequency-capping-store";
@@ -19,7 +20,10 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrateSubscriptionGroupNames } from "./subscription-group-migration";
 import { emailPreferenceCampaignDefaults, normalizeEmailPreferences, validateEmailPreferences, type EmailPreferences } from "./email-preferences";
-import { renderBrazeLiquid,workspaceContentBlockHtml } from "./email-liquid";
+import { renderBrazeLiquid,workspaceContentBlockHtml,recommendationLiquidObject } from "./email-liquid";
+import {initializeDecisioning,isLocalDecisioningAgent,requireAgent as requireLocalDecisioningAgent,version as localDecisioningVersion,enrollDecisioningMember,decisioningMembershipSQL} from "./decisioning-store";
+import {initializeMLCommon} from "./ml-common";
+import {initializeRecommendations,resolveRecommendationItems} from "./recommendation-store";
 import { smsIssues, smsMetrics, smsPreview } from "./sms-model";
 import {canvasSmsDeliveryTime,popularCanvasSmsTime} from './canvas-sms-runtime';
 import {compileSmsSnapshot,smsCapabilityIssues,smsProfile,normalizeSmsSnapshot,smsSnapshotDraft} from './sms-composer-model';
@@ -91,17 +95,18 @@ let database: DatabaseSync | undefined;
 function now() { return new Date().toISOString(); }
 export function messagePublicOrigin(){const host=process.env.VERCEL_PROJECT_PRODUCTION_URL??process.env.VERCEL_URL;return (process.env.BRAZE_PUBLIC_URL??(host?`https://${host}`:"http://localhost:3100")).replace(/\/$/,"");}
 export function messageShortLinkPlaceholder(){return `${messagePublicOrigin()}/api/message-links/res_0000000000000000`;}
-export function shortenMessageLink(url:string,campaignId:string,userId:string,nodeId?:string,test=false){
+export function shortenMessageLink(url:string,campaignId:string,userId:string,nodeId?:string,test=false,runtimeDispatchId?:string){
   if(!/^https?:\/\//i.test(url))throw new Error("Only HTTP and HTTPS links can be shortened.");
-  const existing=listResources("message-links").find(r=>r.data.campaignId===campaignId&&r.data.userId===userId&&r.data.url===url&&r.data.nodeId===nodeId&&Boolean(r.data.test)===test);
-  const record=existing??createResource({type:"message-links",name:"Message link",status:"Active",data:{campaignId,userId,url,nodeId,...(test?{test:true}:{})}});
+  const existing=listResources("message-links").find(r=>r.data.campaignId===campaignId&&r.data.userId===userId&&r.data.url===url&&r.data.nodeId===nodeId&&Boolean(r.data.test)===test&&r.data.runtimeDispatchId===runtimeDispatchId);
+  const record=existing??createResource({type:"message-links",name:"Message link",status:"Active",data:{campaignId,userId,url,nodeId,runtimeDispatchId,...(test?{test:true}:{})}});
   return `${messagePublicOrigin()}/api/message-links/${record.id}`;
 }
 export function followMessageLink(id:string){
  const resource=getResource(id);if(!resource||resource.type!=='message-links'||resource.status!=='Active')return null;const url=String(resource.data.url);if(!/^https?:\/\//i.test(url))return null;
- const ownerId=String(resource.data.campaignId);if(getCampaign(ownerId)||getCanvas(ownerId))recordExternalEvent(ownerId,{userId:String(resource.data.userId),event:'clicked',attributes:{linkId:id,url,nodeId:resource.data.nodeId,test:resource.data.test===true}});
+ const ownerId=String(resource.data.campaignId);if(getCampaign(ownerId)||getCanvas(ownerId))recordExternalEvent(ownerId,{userId:String(resource.data.userId),event:'clicked',attributes:{linkId:id,url,nodeId:resource.data.nodeId,runtimeDispatchId:resource.data.runtimeDispatchId,test:resource.data.test===true}});
  return url;
 }
+export function predictiveDatabase() { return db(); }
 function uid(prefix: string) { return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`; }
 function parseJson<T>(value: string | null | undefined, fallback: T): T { try { return value ? JSON.parse(value) as T : fallback; } catch { return fallback; } }
 
@@ -230,6 +235,10 @@ function db() {
   database.exec("UPDATE preference_centers SET published_version = version WHERE status = 'Active' AND published_version IS NULL");
   seedSampleCatalog(database);
   initializeTags(database);
+  initializeMLCommon(database);
+  initializePredictive(database);
+  initializeRecommendations(database);
+  initializeDecisioning(database);
   return database;
 }
 
@@ -400,6 +409,7 @@ function audienceFilterClauses(filters: AudienceFilter[],workspaceId="local") {
   const clauses: string[] = [];
   const values: (string | number)[] = [];
   for (const filter of filters) {
+    if(['event_likelihood_score','event_likelihood_category','churn_risk_score'].includes(filter.field)){clauses.push(configuredAudienceRuleSQL(filter,values,workspaceId));continue;}
     if(filter.operator&&!["is","is_not"].includes(filter.operator)){clauses.push(configuredAudienceRuleSQL(filter,values,workspaceId));continue;}
     if (!filter.value) continue;
     const operator = filter.operator;
@@ -562,6 +572,7 @@ function audienceScopedResource(id:unknown,types:string[],workspaceId:string){
  }
  return resource;
 }
+export function decisioningSegmentPredicate(segmentId:string,values:(string|number)[],workspaceId:string){return audienceSegmentExpression(audienceScopedResource(segmentId,['segments'],workspaceId),values,workspaceId);}
 const audienceSegmentStack=new Set<string>();
 function audienceSegmentExpression(resource:ResourceRecord,values:(string|number)[],workspaceId:string){
  if(audienceSegmentStack.has(resource.id))throw new Error('Audience segments cannot reference themselves or contain circular membership rules.');
@@ -700,6 +711,7 @@ function extendedAudienceExpression(rule:AudienceFilter,values:(string|number)[]
   const provider=field.slice(7).toLowerCase().replace(/[- ]/g,'_'),allowed=['amplitude','appsflyer','census','heap','hightouch','kubit','mixpanel','segment','shopify','tinyclues','treasure_data','decisioning_studio_agent'];
   if(!allowed.includes(provider))throw new Error('Choose a supported cohort provider.');
   const resource=audienceScopedResource(params.cohortId,provider==='decisioning_studio_agent'?['cohorts','ai-decisioning']:['cohorts'],workspaceId);if(resource.type!=='ai-decisioning'&&String(resource.data.provider).toLowerCase().replace(/[- ]/g,'_')!==provider)throw new Error('Choose a cohort from the selected provider.');
+  if(resource.type==='ai-decisioning'&&isLocalDecisioningAgent(db(),resource.id,workspaceId))return decisioningMembershipSQL(db(),resource.id,values,workspaceId);
   if(!Array.isArray(resource.data.userIds??resource.data.members))throw new Error('The selected membership source does not contain a user membership list.');
   values.push(JSON.stringify(resource.data.userIds??resource.data.members));return "EXISTS(SELECT 1 FROM json_each(?) member WHERE CAST(CASE WHEN member.type='object' THEN COALESCE(json_extract(member.value,'$.userId'),json_extract(member.value,'$.external_id')) ELSE member.value END AS TEXT)=u.id)";
  }
@@ -750,6 +762,7 @@ function extendedAudienceExpression(rule:AudienceFilter,values:(string|number)[]
 }
 
 function configuredAudienceRuleSQL(rule:AudienceFilter,values:(string|number)[],workspaceId="local"){
+ if(['event_likelihood_score','event_likelihood_category','churn_risk_score'].includes(rule.field))return predictionRuleSQL(predictiveDatabase(),rule,values,workspaceId)!;
  const parameterStart=values.length;
  const columns:Record<string,string>={id:"u.id",country:"u.country",lifecycle:"u.lifecycle",email:"u.email",first_name:"u.first_name",subscribed:"u.subscribed",reachable:"u.reachable",emailSubscriptionStatus:"u.email_subscription_status",created_at:"COALESCE(json_extract(u.attributes_json,'$.created_at'),(SELECT min(a.created_at) FROM audit_log a WHERE a.entity_type='user' AND a.entity_id=u.id AND a.action IN ('created','imported')))"};
  let expression=columns[rule.field];
@@ -999,7 +1012,7 @@ export function campaignFormCapabilities(workspaceId="local"){
  for(const name of attributes){const values=new Set<string>();for(const row of rows){const value=parseJson<Record<string,unknown>>(row.attributes_json,{})[name];for(const item of Array.isArray(value)?value:[value])if(['string','number','boolean'].includes(typeof item))values.add(String(item));if(values.size>=100)break;}attributeValues[name]=[...values].slice(0,100).sort();}
  const smsGroups=listSubscriptionGroups({channel:'SMS',status:'Active'}).filter(group=>audienceSubscriptionGroupWorkspace(group.id)===workspaceId).map(({id,name})=>({id,name,keywordCategories:inboundSMSKeywordCategories}));
  const eventProperties:Record<string,string[]>={};for(const event of scoped('user-events')){eventProperties[event.name]=[...new Set([...(eventProperties[event.name]??[]),...Object.keys(objectValue(event.data.properties))])].sort();}
- return {tags:listWorkspaceTags(workspaceId).map(({id,name,path})=>({id,name,path})),brazeAI:{available:false,reason:"Optimize with BrazeAI™ is not available for this workspace."},attributes,attributeTypes,attributeValues,smsGroups,smsSubscriptionGroups:smsGroups,smsKeywordCategories:smsGroups.flatMap(group=>inboundSMSKeywordCategories.map(category=>({...category,subscriptionGroupId:group.id}))),eventProperties,geofenceSets:choices('geofence-sets'),whatsappFlows:choices('whatsapp-flows'),events:[...new Set(scoped('user-events').filter(event=>!event.data.productId).map(event=>event.name))].sort(),segments:choices('segments'),extensions:choices('segment-extensions'),csvImports:[...choices('csv-imports'),...choices('profile-imports'),...scoped('import-users').filter(resource=>audienceCsvImportUsers(resource)!==null).map(({id,name})=>({id,name}))],canvases:scoped('canvas').map(canvas=>{const steps=canvasGraph(canvas).nodes.filter(node=>node.kind==='message').map(node=>({id:node.id,name:node.label,...audienceCanvasStepTargets(canvas,node)})),unique=(key:'buttons'|'pages')=>[...new Map(steps.flatMap(step=>step[key]).map(item=>[item.id,item])).values()];return{id:canvas.id,name:canvas.name,steps,variants:audienceCanvasVariants(canvas),buttons:unique('buttons'),pages:unique('pages')};}),cohorts:[...scoped('cohorts'),...scoped('ai-decisioning')].map(({id,name,data})=>({id,name,provider:String(data.provider??(scoped('ai-decisioning').some(agent=>agent.id===id)?'decisioning_studio_agent':'')).toLowerCase().replace(/[- ]/g,'_')})),surveys:choices('surveys'),landingPages:choices('landing-pages'),apps:choices('app-settings'),subscriptionGroups:listSubscriptionGroups().filter(group=>group.status!=="Archived"&&audienceSubscriptionGroupWorkspace(group.id)===workspaceId).map(({id,name,channel})=>({id,name,channel})),campaigns:listCampaigns({includeArchived:true,limit:1000,workspaceId}).data.map(campaign=>({id:campaign.id,name:campaign.name,channel:campaign.channel,variants:audienceCampaignVariants(campaign),...audienceCampaignInteractionTargets(campaign)})),featureFlags:scoped('feature-flags').map(flag=>({id:String(flag.data.flagId),name:flag.name})),linkAliases:scoped('link-aliases').filter(alias=>alias.status==='Active').map(alias=>({name:alias.name})),filters:{randomBucket:true,createdFrom:true,pendingDeletion:true,sessionDates:true},intelligentTiming:{profileTimes:true,activityFallback:true,deliveryPreview:true}};
+ return {predictions:listPredictiveModels(predictiveDatabase(),workspaceId).filter(model=>model.mode==='full'&&model.generationId&&['Active','Training','Collecting'].includes(model.status)).map(({id,name,kind})=>({id,name,kind})),tags:listWorkspaceTags(workspaceId).map(({id,name,path})=>({id,name,path})),brazeAI:{available:false,reason:"Optimize with BrazeAI™ is not available for this workspace."},attributes,attributeTypes,attributeValues,smsGroups,smsSubscriptionGroups:smsGroups,smsKeywordCategories:smsGroups.flatMap(group=>inboundSMSKeywordCategories.map(category=>({...category,subscriptionGroupId:group.id}))),eventProperties,geofenceSets:choices('geofence-sets'),whatsappFlows:choices('whatsapp-flows'),events:[...new Set(scoped('user-events').filter(event=>!event.data.productId).map(event=>event.name))].sort(),segments:choices('segments'),extensions:choices('segment-extensions'),csvImports:[...choices('csv-imports'),...choices('profile-imports'),...scoped('import-users').filter(resource=>audienceCsvImportUsers(resource)!==null).map(({id,name})=>({id,name}))],canvases:scoped('canvas').map(canvas=>{const steps=canvasGraph(canvas).nodes.filter(node=>node.kind==='message').map(node=>({id:node.id,name:node.label,...audienceCanvasStepTargets(canvas,node)})),unique=(key:'buttons'|'pages')=>[...new Map(steps.flatMap(step=>step[key]).map(item=>[item.id,item])).values()];return{id:canvas.id,name:canvas.name,steps,variants:audienceCanvasVariants(canvas),buttons:unique('buttons'),pages:unique('pages')};}),cohorts:[...scoped('cohorts'),...scoped('ai-decisioning')].map(({id,name,data,type,status})=>({id,name,status,local:type==='ai-decisioning'&&data.engine==='linucb-v1',mode:String(objectValue(data.config).mode??'real'),provider:String(data.provider??(type==='ai-decisioning'?'decisioning_studio_agent':'')).toLowerCase().replace(/[- ]/g,'_')})),surveys:choices('surveys'),landingPages:choices('landing-pages'),apps:choices('app-settings'),subscriptionGroups:listSubscriptionGroups().filter(group=>group.status!=="Archived"&&audienceSubscriptionGroupWorkspace(group.id)===workspaceId).map(({id,name,channel})=>({id,name,channel})),campaigns:listCampaigns({includeArchived:true,limit:1000,workspaceId}).data.map(campaign=>({id:campaign.id,name:campaign.name,channel:campaign.channel,variants:audienceCampaignVariants(campaign),...audienceCampaignInteractionTargets(campaign)})),featureFlags:scoped('feature-flags').map(flag=>({id:String(flag.data.flagId),name:flag.name})),linkAliases:scoped('link-aliases').filter(alias=>alias.status==='Active').map(alias=>({name:alias.name})),filters:{randomBucket:true,createdFrom:true,pendingDeletion:true,sessionDates:true},intelligentTiming:{profileTimes:true,activityFallback:true,deliveryPreview:true}};
 }
 export function intelligentTimingFallback(campaign:MessageDraft){
  const delivery=objectValue(campaign.config?.delivery);if(delivery.intelligentFallback==="custom")return{time:String(delivery.intelligentFallbackTime??"10:00"),source:"custom" as const};
@@ -1020,14 +1033,20 @@ export function previewCampaignDeliveryTimes(campaign:MessageDraft,channel=campa
  result.bins=[...bins.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([at,users])=>({at,users}));return result;
 }
 function isCampaignUserEligible(campaign:MessageDraft,userId:string){const query=configuredAudienceSQL(campaign),group=String(campaign.config?.subscriptionGroupId??"");subscriptionGroupForChannel(group,campaign.channel as Channel,String(campaign.config?.workspaceId??"local"));const row=db().prepare(`SELECT u.* FROM users u ${group?"LEFT JOIN subscription_group_memberships m ON m.user_id=u.id AND m.group_id=?":""} WHERE (${query.sql}) AND u.id=? AND u.reachable=1 AND ${subscriptionCondition(campaign.channel as Channel,String(campaign.config?.subscribeEligibility??"subscribed"),group)}`).get(...(group?[group]:[]),...query.values,userId) as Record<string,unknown>|undefined;if(!row||heldByGlobalControl(userId,globalControlSettings(String(campaign.config?.workspaceId??"local")),campaign.config?.tags,campaign.channel as Channel))return false;const email=String(row.email).toLowerCase();return !legacySuppressionEntries(String(campaign.config?.workspaceId??"local")).some(entry=>email===entry||email.endsWith(`@${entry}`))&&!audienceSuppressionMatches(userId,{workspaceId:String(campaign.config?.workspaceId??"local"),channel:campaign.channel,tags:campaign.config?.tags}).length;}
+export function decisioningChannelEligible(workspaceId:string,userId:string,channel:'email'|'sms'|'push'|'iam',subscriptionGroupId=''){
+ const profile=getUser(userId);if(!profile||String(userProfileWorkspace(profile))!==workspaceId)return false;
+ if(channel==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email))return false;
+ if(channel==='sms'&&(!subscriptionGroupId||!/^\+\d{8,15}$/.test(String(profile.attributes.phone??profile.attributes.phone_number??''))))return false;
+ try{return isCampaignUserEligible({channel,config:{workspaceId,subscriptionGroupId:subscriptionGroupId||undefined,controlGroup:0,subscribeEligibility:'subscribed'}},userId);}catch{return false;}
+}
 function materializeSdkMessage(message:MessageDraft,userId:string,payload:unknown,campaignId:string,variantId:string,force=false){
   const values=objectValue(message.config?.channelValues);if(message.channel==="content"&&values.creationMode!=="launch"&&!force)return null;
   const canvas=getCanvas(campaignId),canvasRunId=message.config?.canvasRunId,nodeId=message.config?.canvasNodeId??message.config?.nodeId;
-  const identity=canvas?JSON.stringify([campaignId,canvasRunId,nodeId,message.channel,userId]):`${campaignId}:${message.channel}:${userId}`;
+  const identity=canvas?JSON.stringify([campaignId,canvasRunId,nodeId,message.channel,userId]):`${campaignId}:${message.channel}:${userId}${message.config?.runtimeDispatchId?":"+String(message.config.runtimeDispatchId):""}`;
   const id=`sdk_${createHash("sha256").update(identity).digest("hex").slice(0,24)}`,existing=getResource(id);if(existing)return existing;
   const run=db().prepare("SELECT created_at FROM execution_runs WHERE campaign_id=? ORDER BY created_at ASC LIMIT 1").get(campaignId) as {created_at:string}|undefined;
   const test=message.config?.test===true,launchedAt=run?.created_at??now(),expiresAt=test?new Date(Date.now()+3600000).toISOString():message.channel==="content"?new Date(new Date(launchedAt).getTime()+Math.min(30,Math.max(.01,Number(values.expirationDays??30)))*86400000).toISOString():undefined;
-  return createResource({id,type:"sdk-messages",name:message.name??"Message",status:"Available",data:{campaignId,...(canvas?{canvasId:campaignId,canvasRunId,nodeId,workspaceId:canvas.workspaceId,deliverySettings:canvasDeliverySettings(message.config??{})}:{}),...(test?{test:true}:{}),userId,channel:message.channel,payload,variantId,createdAt:now(),expiresAt,pinned:values.pinned===true,priority:values.priority??objectValue(message.config?.delivery).iamPriority??"Medium",order:Number(objectValue(message.config?.delivery).iamOrder??0),placement:values.placement,removalEvent:values.removalEvent,removalEventName:values.removalEventName,removalProperties:values.removalProperties??[]}});
+  return createResource({id,type:"sdk-messages",name:message.name??"Message",status:"Available",data:{campaignId,workspaceId:String(message.config?.workspaceId??'local'),runtimeDispatchId:message.config?.runtimeDispatchId,decisioning:message.config?.decisioning,...(canvas?{canvasId:campaignId,canvasRunId,nodeId,workspaceId:canvas.workspaceId,deliverySettings:canvasDeliverySettings(message.config??{})}:{}),...(test?{test:true}:{}),userId,channel:message.channel,payload,variantId,createdAt:now(),expiresAt,pinned:values.pinned===true,priority:values.priority??objectValue(message.config?.delivery).iamPriority??"Medium",order:Number(objectValue(message.config?.delivery).iamOrder??0),placement:values.placement,removalEvent:values.removalEvent,removalEventName:values.removalEventName,removalProperties:values.removalProperties??[]}});
 }
 function enqueueCampaignJob(campaign:CampaignRecord,userId:string,dueAt:string,triggerProperties:Record<string,unknown>={},key=dueAt){
  const id=`job_${createHash("sha256").update(`${campaign.id}:${userId}:${key}`).digest("hex").slice(0,28)}`;if(getResource(id))return null;
@@ -1105,7 +1124,7 @@ export function sdkMessageReceipt(userId:string,messageId:string,event:string){
  if(event==='dismissed')updateResource(message.id,{status:'Dismissed'});
  const eventType=event==='impression'?'delivered':event==='read'?'opened':event,ownerId=String(message.data.campaignId),channel=String(message.data.channel);
  const duplicate=db().prepare("SELECT id FROM message_events WHERE campaign_id=? AND user_id=? AND event_type=? AND json_extract(data_json,'$.sdkMessageId')=?").get(ownerId,userId,eventType,message.id);
- if(!duplicate){const id=uid('evt'),at=now(),data={sdkMessageId:message.id,sdkEvent:event,variantId:message.data.variantId,test:message.data.test===true,...(canvas?{canvasId:canvas.id,nodeId:message.data.nodeId,canvasRunId:message.data.canvasRunId,workspaceId:canvas.workspaceId}:{})};db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(id,ownerId,channel,userId,eventType,at,JSON.stringify(data));ingestCanvasMessageFact({id,ownerId,channel,userId,event:eventType,at,data});}
+ if(!duplicate){const id=uid('evt'),at=now(),data={workspaceId:String(message.data.workspaceId??userProfileWorkspace(user)),runtimeDispatchId:message.data.runtimeDispatchId,decisioning:message.data.decisioning,sdkMessageId:message.id,sdkEvent:event,variantId:message.data.variantId,test:message.data.test===true,...(canvas?{canvasId:canvas.id,nodeId:message.data.nodeId,canvasRunId:message.data.canvasRunId,workspaceId:canvas.workspaceId}:{})};db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(id,ownerId,channel,userId,eventType,at,JSON.stringify(data));ingestCanvasMessageFact({id,ownerId,channel,userId,event:eventType,at,data});}
  return{recorded:true,event:eventType};
 }
 
@@ -1545,6 +1564,7 @@ type CampaignLaunchResult = { campaign: CampaignRecord | null; run: LaunchRun };
 export async function launchCampaign(id: string, approvedParentId?: string, messageOverride?: CampaignRecord, runtimeUserId?:string, frequencyGroupId?:string): Promise<CampaignLaunchResult> {
   const conn = db(); const campaign = messageOverride ?? getCampaign(id);
   if (!campaign) throw new Error("Campaign not found");
+  if(campaign.config.decisioning&&!runtimeUserId)throw new Error("Decisioning creatives are dispatched by their agent. Use the Decisioning Studio controls.");
   if (campaign.status === "Active") {
     const latest = conn.prepare("SELECT id, eligible_count, delivered_count, failed_count FROM execution_runs WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 1").get(id) as { id: string; eligible_count: number; delivered_count: number; failed_count: number } | undefined;
     return { campaign, run: { id: latest?.id ?? "existing", eligible: latest?.eligible_count ?? 0, delivered: latest?.delivered_count ?? 0, failed: latest?.failed_count ?? 0, alreadyLaunched: true } };
@@ -1616,7 +1636,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
     if (eventType === "suppressed" && deliverable) suppressedCount += 1;
     if (eventType === "frequency_capped") frequencyCapped += 1;
     if (eventType === "deferred") deferredCount += 1;
-    let eventData: Record<string, unknown> = { runId,workspaceId:frequencyContext.workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,cappedRuleIds:frequencyDecision.cappedRuleIds,...(audienceSuppressions.length?{reason:"audience_suppression_list",suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}),globalControlGeneration: globalSettings.enabled ? globalSettings.seed : null, globalControlCohort: userGlobalCohort(user.id, globalSettings) };
+    let eventData: Record<string, unknown> = { runId,runtimeDispatchId:campaign.config.runtimeDispatchId,decisioning:campaign.config.decisioning,workspaceId:frequencyContext.workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,cappedRuleIds:frequencyDecision.cappedRuleIds,...(audienceSuppressions.length?{reason:"audience_suppression_list",suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}),globalControlGeneration: globalSettings.enabled ? globalSettings.seed : null, globalControlCohort: userGlobalCohort(user.id, globalSettings) };
     const messageIndex=eventType==="delivered"?pickVariant(campaign,createHash("sha256").update(`${id}:${user.id}:variant`).digest().readUInt32BE(0)/0x100000000):0;
     const messageDraft=variantDraft(campaign,messageIndex);
     eventData.variantId=campaignVariants(campaign)[messageIndex].id;
@@ -1649,7 +1669,7 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
       }
     }
     if (eventType === "delivered" && campaign.channel === "email") {
-      try { eventData = { ...eventData, simulated: true, message: prepareEmailMessage(messageDraft, user.id, "campaign") }; }
+      try { eventData = { ...eventData, simulated: true, message: prepareEmailMessage(messageDraft, user.id, "campaign",{dispatch_id:campaign.config.runtimeDispatchId??runId,...(campaign.config.decisioning?{decisioning:campaign.config.decisioning,event_properties:objectValue(campaign.config.triggerProperties)}:{})}) }; }
       catch (error) { eventType = "failed"; eventData = { ...eventData, error: error instanceof Error ? error.message : "Email compilation failed" }; }
     }
     if (eventType === "delivered" && campaign.channel === "whatsapp") {
@@ -1661,16 +1681,18 @@ export async function launchCampaign(id: string, approvedParentId?: string, mess
       catch (cause) { eventType = "failed"; eventData = { ...eventData, error: cause instanceof Error ? cause.message : "LINE compilation failed." }; }
     }
     if(eventType==="delivered"&&campaign.channel==="sms"){
-      try{const userProfile=getUser(user.id),profile={...smsProfile(userProfile),message_name:campaignVariants(campaign)[messageIndex].name,message_api_id:campaignVariants(campaign)[messageIndex].id,dispatch_id:runId,event_properties:objectValue(messageDraft.config?.triggerProperties),api_trigger_properties:objectValue(messageDraft.config?.triggerProperties)};eventData={...eventData,simulated:true,message:compileSms(messageDraft,profile,url=>shortenMessageLink(url,id,user.id),smsWorkspaceVariables(String(messageDraft.config?.workspaceId??'local'),profile,id))};}catch(error){eventType="failed";eventData={...eventData,error:error instanceof Error?error.message:"SMS rendering failed."};}
+      try{const userProfile=getUser(user.id),profile={...smsProfile(userProfile),message_name:campaignVariants(campaign)[messageIndex].name,message_api_id:campaignVariants(campaign)[messageIndex].id,dispatch_id:campaign.config.runtimeDispatchId??runId,decisioning:campaign.config.decisioning,event_properties:objectValue(messageDraft.config?.triggerProperties),api_trigger_properties:objectValue(messageDraft.config?.triggerProperties)};eventData={...eventData,simulated:true,message:compileSms(messageDraft,profile,url=>shortenMessageLink(url,id,user.id,undefined,false,String(campaign.config.runtimeDispatchId??runId)),smsWorkspaceVariables(String(messageDraft.config?.workspaceId??'local'),profile,id))};}catch(error){eventType="failed";eventData={...eventData,error:error instanceof Error?error.message:"SMS rendering failed."};}
     }
     if(eventType==="delivered"&&["email","sms","whatsapp","push","line","banner","content","iam"].includes(campaign.channel)){
       try{
-        const profile=getUser(user.id),attributes={event_properties:campaign.config.triggerProperties,api_trigger_properties:campaign.config.triggerProperties,...profile?.attributes,first_name:profile?.firstName,email:profile?.email,user_id:user.id};
-        if(campaign.channel==="push")eventData.message=compilePush(messageDraft,attributes);
+        const profile=getUser(user.id),attributes={event_properties:campaign.config.triggerProperties,api_trigger_properties:campaign.config.triggerProperties,...profile?.attributes,first_name:profile?.firstName,email:profile?.email,user_id:user.id,dispatch_id:campaign.config.runtimeDispatchId??runId,decisioning:campaign.config.decisioning};
+        const messageVariables=smsWorkspaceVariables(String(campaign.config.workspaceId??'local'),attributes,id);
+        if(campaign.channel==="push")eventData.message=compilePush(messageDraft,attributes,messageVariables);
         if(campaign.channel==="banner"){const values=objectValue(messageDraft.config.channelValues);eventData.message={html:renderBrazeLiquid(values.editorMode==="html"?String(values.html):creativeHtml((values.rows??[]) as CreativeRow[]),attributes),placement:values.placement,priority:values.priority??"Medium"};}
-        if(campaign.channel==="content")eventData.message=compileContentCard(messageDraft,attributes);
-        if(campaign.channel==="iam")eventData.message=prepareInAppPreview(inAppVariants(messageDraft)[0],attributes);
+        if(campaign.channel==="content")eventData.message=compileContentCard(messageDraft,attributes,messageVariables);
+        if(campaign.channel==="iam")eventData.message=prepareInAppPreview(inAppVariants(messageDraft)[0],attributes,messageVariables);
         if(["iam","banner","content"].includes(campaign.channel))materializeSdkMessage(messageDraft,user.id,eventData.message,campaign.id,eventData.variantId as string);
+        if(campaign.config.decisioning)eventData.message={...objectValue(eventData.message),decisioning:campaign.config.decisioning};
         const recipient=campaign.channel==="sms"||campaign.channel==="whatsapp"?String(profile?.attributes.phone??profile?.attributes.phone_number??""):campaign.channel==="line"?String(profile?.attributes.native_line_id??""):campaign.channel==="email"?profile?.email??"":user.id;
         const delivery=await dispatchPreparedMessage(messageDraft,recipient,objectValue(eventData.message));eventData={...eventData,simulated:delivery.mode==="preview",delivery};eventType=delivery.status;if(eventType==="prepared")prepared++;if(eventType==="accepted")accepted++;if(eventType==="available")available++;
       }catch(error){eventType="failed";eventData={...eventData,error:error instanceof Error?error.message:"Message preparation failed."};}
@@ -1941,6 +1963,7 @@ function validateSegmentTagFilters(data:Record<string,unknown>){
  if(data.audienceGroups!==undefined){const values:(string|number)[]=[];segmentGroupClauses(data,values,String(data.workspaceId??'local'));return;}
  segmentOptions(data.segmentOptions);
  const filters=Array.isArray(data.filters)?data.filters:[];
+ for(const filter of filters)if(filter&&['event_likelihood_score','event_likelihood_category','churn_risk_score'].includes(filter.field))configuredAudienceRuleSQL(filter,[],String(data.workspaceId??'local'));
  const rules=filters.filter(filter=>filter&&typeof filter.field==='string'&&filter.operator&&!['is','is_not'].includes(filter.operator)).map((filter,index)=>({...filter,id:'segment-tag-'+index})) as AudienceRule[];
  if(!rules.length)return;
  const campaign:MessageDraft={channel:'push',config:{workspaceId:String(data.workspaceId??'local'),audienceGroups:[{id:'tag-validation',operator:'AND',exclude:false,rules}]}};
@@ -2185,16 +2208,24 @@ export function saveCanvasWorkspaceQuietHours(workspaceId:string,input:{start:st
  const duration=(minutes(input.end)-minutes(input.start)+1440)%1440;if(!Number.isFinite(duration)||duration===0||duration>1200)throw new Error('Quiet hours must be longer than zero and no more than 20 hours.');
  const timestamp=now();db().prepare("INSERT INTO resources VALUES (?, 'workspace-quiet-hours', 'Workspace quiet hours', 'Active', '', ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,data_json=excluded.data_json").run(`canvas-quiet-hours:${workspaceId}`,timestamp,JSON.stringify({workspaceId,start:input.start,end:input.end}));return canvasWorkspaceQuietHours(workspaceId);
 }
-function canvasStepAudienceMatches(config:NonNullable<CanvasNode['config']>,user:UserRecord,workspaceId:string){
+function canvasStepAudienceQuery(config:NonNullable<CanvasNode['config']>,workspaceId:string){
  const segments=Array.isArray(config.segmentIds)?config.segmentIds as string[]:[],groups=Array.isArray(config.filterGroups)?config.filterGroups as AudienceGroup[]:[];
- const segmentResults=segments.map(id=>canvasSegmentMatches(id,user,workspaceId));
- const groupResults=groups.filter(group=>group.rules.length).map(group=>{const matches=group.rules.map(rule=>configuredAudienceRuleMatches(user.id,rule,workspaceId));const result=group.operator==='OR'?matches.some(Boolean):matches.every(Boolean);return group.exclude?!result:result;});
- return [...segmentResults,...groupResults].every(Boolean);
+ const query=configuredAudienceSQL({channel:'push',config:{workspaceId,audienceGroups:groups.filter(group=>group.rules.length)}}),clauses=[query.sql,...segments.map(id=>canvasSegmentExpression(id,query.values,workspaceId))];
+ return{sql:clauses.map(clause=>'('+clause+')').join(' AND '),values:query.values};
+}
+function canvasStepAudienceMatches(config:NonNullable<CanvasNode['config']>,user:UserRecord,workspaceId:string){
+ const query=canvasStepAudienceQuery(config,workspaceId);
+ return Boolean(db().prepare(`SELECT 1 FROM users u WHERE u.id=? AND (${query.sql})`).get(user.id,...query.values));
 }
 function canvasStepContextValues(user:UserRecord,config:NonNullable<CanvasNode['config']>,prior:Record<string,unknown>={},workspaceId=String(userProfileWorkspace(user)),entryProperties:Record<string,unknown>={}){
  const result:Record<string,unknown>={},render=(value:string)=>resolveLiquidPreview(value.replace(/\{\{\s*canvas_context\.([a-zA-Z0-9_]+)\s*\}\}/g,(_,key)=>{const item={...prior,...result}[key];return typeof item==='object'?JSON.stringify(item):String(item??'');}),{...user.attributes,first_name:user.firstName,user_id:user.id,email:user.email,country:user.country,canvas_entry_properties:entryProperties,canvas_context:{...prior,...result}},'en',emailWorkspaceLiquid(workspaceId),true);
  for(const variable of (Array.isArray(config.contextVariables)?config.contextVariables:[]) as CanvasContextVariable[]){const value=render(variable.value);let typed:unknown=value;if(variable.type==='Number'){if(!value.trim()||!Number.isFinite(Number(value)))throw new Error(`Context ${variable.name} must be a number.`);typed=Number(value);}else if(variable.type==='Boolean'){if(!['true','false'].includes(value.toLowerCase()))throw new Error(`Context ${variable.name} must be a Boolean.`);typed=value.toLowerCase()==='true';}else if(variable.type==='Array'||variable.type==='Object'){typed=JSON.parse(value);if(variable.type==='Array'?!Array.isArray(typed):!typed||typeof typed!=='object'||Array.isArray(typed))throw new Error(`Context ${variable.name} has an invalid type.`);}else if(variable.type==='Time'){if(!Number.isFinite(Date.parse(value)))throw new Error(`Context ${variable.name} must be a time.`);typed=new Date(value).toISOString();}result[variable.name]=typed;}
  return result;
+}
+function requireActiveDecisioningDestination(id:string,workspaceId:string){
+ const agent=requireLocalDecisioningAgent(db(),id,workspaceId);
+ if(agent.status!=='Active'||!agent.versionId||localDecisioningVersion(db(),agent.versionId,agent.id,workspaceId).config.mode!=='real')throw new Error('Choose an active published real Decisioning agent from this workspace.');
+ return agent;
 }
 export function previewCanvasStep(node:CanvasNode,lookup:string,workspaceId='local'){
  const issues=canvasStepIssues(node);if(issues.length)throw new Error(issues.join(' '));
@@ -2204,6 +2235,7 @@ export function previewCanvasStep(node:CanvasNode,lookup:string,workspaceId='loc
  if(node.kind==='audience_paths'){const paths=Array.isArray(node.config?.paths)?node.config.paths as Array<{id:string;name:string;exit?:boolean;segmentIds?:string[];filterGroups?:AudienceGroup[]}>:[],path=paths.find(path=>path.id!=='everyone_else'&&canvasStepAudienceMatches(path,user,workspaceId))??paths.find(path=>path.id==='everyone_else');return{found:true,userId:user.id,path:path?.name??'No matching group',exit:path?.exit??false};}
  if(node.kind==='update'){const before={...user.attributes,country:user.country,lifecycle:user.lifecycle,subscribed:user.subscribed};return{found:true,userId:user.id,before,after:canvasUpdatedProfile(before,node.config??{},value=>resolveLiquidPreview(value,{...user.attributes,first_name:user.firstName,email:user.email,user_id:user.id},'en',emailWorkspaceLiquid(workspaceId),true))};}
  if(node.kind==='context')return{found:true,userId:user.id,context:canvasStepContextValues(user,node.config??{})};
+ if(node.kind==='destination'&&node.config?.destinationType==='agent'&&getResource(String(node.config.destinationId))?.data.engine==='linucb-v1'){const agent=requireActiveDecisioningDestination(String(node.config.destinationId),workspaceId);return{found:true,userId:user.id,destination:agent.name,local:true,willEnroll:true,continuesCanvas:true};}
  throw new Error('Preview is not available until this step has a configured provider.');
 }
 export function searchCanvasTestUsers(workspaceId:string,q=''){
@@ -2241,11 +2273,12 @@ export function canvasTestMessageEligibility(canvasId:string,userId:string,node:
 }
 function compileCanvasRuntimeMessage(draft:MessageDraft,user:UserRecord,profile:Record<string,unknown>,test=false):Record<string,unknown>{
  if(draft.channel==='email')return prepareEmailMessage(draft,user.id,test?'test':'campaign',profile);
- if(draft.channel==='sms')return compileSms(draft,profile,url=>shortenMessageLink(url,String(draft.id),user.id,typeof draft.config?.nodeId==='string'?draft.config.nodeId:undefined,test),smsWorkspaceVariables(String(draft.config?.workspaceId??'local'),profile,String(draft.id)));
- if(draft.channel==='push')return compilePush(draft,profile);
+ const workspaceVariables=()=>smsWorkspaceVariables(String(draft.config?.workspaceId??'local'),profile,String(draft.id));
+ if(draft.channel==='sms')return compileSms(draft,profile,url=>shortenMessageLink(url,String(draft.id),user.id,typeof draft.config?.nodeId==='string'?draft.config.nodeId:undefined,test),workspaceVariables());
+ if(draft.channel==='push')return compilePush(draft,profile,workspaceVariables());
  if(draft.channel==='line')return{messages:compileLineMessages(draft,profile)};
  if(draft.channel==='content')return compileContentCard(draft,profile);
- if(draft.channel==='iam')return prepareInAppPreview(inAppVariants(draft)[0],profile);
+ if(draft.channel==='iam')return prepareInAppPreview(inAppVariants(draft)[0],profile,workspaceVariables());
  if(draft.channel==='whatsapp'){const variant=normalizeWhatsAppVariants(draft)[0];return prepareWhatsAppMessage(variant,customWhatsAppTemplates(draft),profile);}
  if(draft.channel==='banner'){const values=objectValue(draft.config?.channelValues);return{html:renderBrazeLiquid(values.editorMode==='html'?String(values.html):creativeHtml((values.rows??[]) as CreativeRow[]),profile),placement:values.placement,priority:values.priority??'Medium'};}
  return {subject:renderBrazeLiquid(draft.subject??'',profile),body:renderBrazeLiquid(draft.body??'',profile)};
@@ -2481,6 +2514,10 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
      if(target.id===canvasId||ancestors.includes(target.id))throw new Error('The destination would create a Canvas enrollment cycle.');
      const result=enterCanvasUsers(target.id,{at:timestamp,userIds:[userId],properties:entryProperties,sourceKey:`destination:${runId}:${current.id}:${userId}`,ancestors:[...ancestors,canvasId]});
      state.put('step-result',workspaceId,canvasId,[runId,userId,current.id],{runId,userId,nodeId:current.id,output:{canvasId:target.id,runId:result.id,entered:result.entered}},'Completed');
+    }else if(current.kind==='destination'&&current.config?.destinationType==='agent'&&getResource(String(current.config.destinationId))?.data.engine==='linucb-v1'){
+     const target=requireActiveDecisioningDestination(String(current.config.destinationId),workspaceId);
+     const result=enrollDecisioningMember(db(),workspaceId,target.id,userId,`canvas:${canvasId}:${runId}:${current.id}:${userId}`,timestamp);
+     state.put('step-result',workspaceId,canvasId,[runId,userId,current.id],{runId,userId,nodeId:current.id,output:result},'Completed');
     }else if(['agent','audience_sync','destination'].includes(current.kind)){
      const config={...current.config},kind=current.kind as 'agent'|'audience_sync'|'destination';
      if(kind==='agent'){
@@ -2578,16 +2615,14 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
         db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,channel,userId,'suppressed',timestamp,JSON.stringify({canvasRunId:runId,nodeId:current.id,reason:'delivery_validation',behavior:delivery.deliveryFailure,simulated:true}));
         finishFrequencyDispatch(frequencyContext,false);if(delivery.deliveryFailure==='exit')return{completed:true,messages};current=graph.nodes.find(node=>node.id===routes[0]?.[1]);continue;
       }
-      let eventData: Record<string, unknown> = eligible && !frequencyHeld && channel === "email"
-        ? { canvasRunId: runId, nodeId: current.id, simulated: true, message: prepareEmailMessage({ subject: current.config?.subject, body: current.config?.message, config: current.config }, userId, "campaign") }
-        : { canvasRunId: runId, nodeId: current.id, simulated: true, reason: listHeld?'audience_suppression_list':eligible ? undefined : "subscription_or_reachability",...(audienceSuppressions.length?{suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}) };
+      let eventData: Record<string, unknown> = { canvasRunId: runId, nodeId: current.id, simulated: true, reason: listHeld?'audience_suppression_list':eligible ? undefined : "subscription_or_reachability",...(audienceSuppressions.length?{suppressionListIds:audienceSuppressions.map(list=>list.id),suppressionListNames:audienceSuppressions.map(list=>list.name)}:{}) };
       let eventType = eligible ? frequencyHeld ? "frequency_capped" : quietActive?'quiet_hours_aborted':"delivered" : "suppressed";
       if(quietActive)eventData={...eventData,reason:'quiet_hours',simulated:true};
       eventData = { ...eventData,workspaceId:frequencyContext.workspaceId,frequencyDispatchId:frequencyContext.dispatchId,frequencyCounted:frequencyContext.count,cappedRuleIds:frequencyDecision.cappedRuleIds, globalControlGeneration: globalSettings.enabled ? globalSettings.seed : null, globalControlCohort: userGlobalCohort(userId, globalSettings) };
       if(eventType==='delivered'&&channel==='sms'){
         try{
           const snapshot=normalizeSmsSnapshot({message:current.config?.message??'',subscriptionGroupId:groupId??'',values:{appendStop:false,...objectValue(current.config?.channelValues)}}),issues=[...smsCapabilityIssues(snapshot,group),...channelConfigurationIssues(smsSnapshotDraft(snapshot,workspaceId,canvasId))];if(issues.length)throw new Error(issues.join(' '));
-          const profile:Record<string,unknown>={...smsProfile(user),canvas_context:runtimeContext,canvas_entry_properties:entryProperties},message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,current!.id),smsWorkspaceVariables(workspaceId,profile,canvasId));
+          const profile:Record<string,unknown>={...smsProfile(user),dispatch_id:frequencyContext.dispatchId,canvas_context:runtimeContext,canvas_entry_properties:entryProperties},message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,current!.id),smsWorkspaceVariables(workspaceId,profile,canvasId));
           const capability=messageDeliveryCapability('sms');
           if(capability.enabled&&capability.configured){const to=String(profile.phone??profile.phone_number??'').replace(/[ ()-]/g,'');if(!/^\+[1-9]\d{7,14}$/.test(to))throw new Error('The user does not have a valid SMS phone number.');const job=createResource({type:'canvas-sms-deliveries',name:current.label,status:'Pending',data:{workspaceId,canvasId,runId,nodeId:current.id,userId,to,snapshot,frequencyContext,validateAudience:delivery.deliveryValidationEnabled,validateEntryAudience:Boolean(current.config?.deliveryValidation),deliverySettings:delivery,resumeNodeId:routes[0]?.[1]??null,context:runtimeContext,entryProperties,message,dueAt:timestamp}});eventType='queued';eventData={...eventData,message,jobId:job.id,simulated:false};}
           else{eventType='prepared';eventData={...eventData,message,simulated:true,delivery:{mode:'preview',status:'prepared',delivered:false,reason:capability.configured?'Live delivery is disabled.':'Connect an SMS provider to deliver messages.'}};}
@@ -2599,7 +2634,7 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
       }
       if(eventType==='delivered'&&channel!=='sms'&&user){
        try{
-        const config={...current.config,workspaceId,canvasRunId:runId,canvasNodeId:current.id,nodeId:current.id},draft:MessageDraft={id:canvasId,name:current.label,channel,subject:current.config?.subject,body:current.config?.message,config},profile={...user.attributes,user_id:user.id,first_name:user.firstName,email:user.email,country:user.country,canvas_context:runtimeContext,canvas_entry_properties:entryProperties};
+        const config={...current.config,workspaceId,canvasRunId:runId,canvasNodeId:current.id,nodeId:current.id},draft:MessageDraft={id:canvasId,name:current.label,channel,subject:current.config?.subject,body:current.config?.message,config},profile={...user.attributes,user_id:user.id,first_name:user.firstName,email:user.email,country:user.country,dispatch_id:frequencyContext.dispatchId,canvas_context:runtimeContext,canvas_entry_properties:entryProperties};
         const selected=pickVariant(draft,createHash('sha256').update(JSON.stringify([canvasId,current.id,userId])).digest().readUInt32BE(0)/4294967296),messageDraft=variantDraft(draft,selected),message=compileCanvasRuntimeMessage(messageDraft,user,profile),variantId=campaignVariants(draft)[selected]?.id??String(enrollment?.data.variantId??'');
         if(['iam','content','banner'].includes(channel)){
          const sdk=materializeSdkMessage(messageDraft,userId,message,canvasId,variantId,true);if(!sdk)throw new Error('This SDK message could not be materialized.');updateResource(sdk.id,{data:{...sdk.data,frequencyContext}});eventType='available';eventData={...eventData,message,sdkMessageId:sdk.id,variantId,simulated:false,delivery:{mode:'sdk',status:'available',delivered:false}};
@@ -2632,31 +2667,46 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
 }
 
 function canvasFilterMatches(filter: CanvasFilter, user: UserRecord,workspaceId="local") {
+  if(['event_likelihood_score','event_likelihood_category','churn_risk_score'].includes(filter.field))return configuredAudienceRuleMatches(user.id,filter,workspaceId);
   if(!['is','is_not'].includes(filter.operator))return configuredAudienceRuleMatches(user.id,filter,workspaceId);
   const actual = filter.field === "emailSubscriptionStatus" ? user.emailSubscriptionStatus : user[filter.field as 'country'|'lifecycle'];
   const matches = String(actual).toLowerCase() === filter.value.trim().toLowerCase();
   return filter.operator === "is_not" ? !matches : matches;
 }
 
-function canvasSegmentMatches(id:string,user:UserRecord,workspaceId:string){
+function canvasSegmentExpression(id:string,values:(string|number)[],workspaceId:string){
  const segment=getResource(id);if(!segment||segment.type!=='segments'||String(segment.data.workspaceId??'local')!==workspaceId)throw new Error('Choose a Segment from this Canvas workspace.');
  if(segment.status==='Archived')throw new Error('Choose an active Segment from this Canvas workspace.');
- if(segment.data.audienceGroups!==undefined||segment.data.segmentOptions!==undefined){const values:(string|number)[]=[],expression=audienceSegmentExpression(segment,values,workspaceId);return Boolean(db().prepare(`SELECT 1 FROM users u WHERE u.id=? AND (${expression})=1`).get(user.id,...values));}
- const filters=Array.isArray(segment.data.filters)?segment.data.filters as AudienceFilter[]:[];
- const {clauses,values}=audienceFilterClauses(filters,workspaceId);
- return Boolean(db().prepare(`SELECT 1 FROM users u WHERE u.id=?${clauses.length?' AND '+clauses.map(clause=>'('+clause+')').join(' AND '):''}`).get(user.id,...values));
+ return `(${audienceSegmentExpression(segment,values,workspaceId)})=1`;
+}
+function canvasSegmentMatches(id:string,user:UserRecord,workspaceId:string){
+ const values:(string|number)[]=[],expression=canvasSegmentExpression(id,values,workspaceId);
+ return Boolean(db().prepare(`SELECT 1 FROM users u WHERE u.id=? AND (${expression})`).get(user.id,...values));
+}
+function canvasAudienceQuery(config:CanvasWizardConfig['audience'],workspaceId:string){
+ const values:(string|number)[]=[workspaceId],clauses=[audienceProfileWorkspaceSQL('u')+'=?'];
+ const filterSQL=(filter:CanvasFilter)=>{
+  const columns:Record<string,string>={country:'u.country',lifecycle:'u.lifecycle',emailSubscriptionStatus:'u.email_subscription_status'};
+  if(['is','is_not'].includes(filter.operator)&&columns[filter.field]){values.push(filter.value.trim());return `lower(${columns[filter.field]}) ${filter.operator==='is_not'?'<>':'='} lower(?)`;}
+  return configuredAudienceRuleSQL(filter,values,workspaceId);
+ };
+ clauses.push(...config.segmentIds.map(id=>canvasSegmentExpression(id,values,workspaceId)));
+ if(config.filters.length)clauses.push('('+config.filters.map(filterSQL).join(config.filterOperator==='AND'?' AND ':' OR ')+')');
+ if(config.exclusionFilters.length)clauses.push('NOT ('+config.exclusionFilters.map(filterSQL).join(' OR ')+')');
+ clauses.push(...config.exitSegmentIds.map(id=>'NOT ('+canvasSegmentExpression(id,values,workspaceId)+')'));
+ if(config.exitFilters.length)clauses.push('NOT ('+config.exitFilters.map(filterSQL).join(' OR ')+')');
+ return{sql:clauses.map(clause=>'('+clause+')').join(' AND '),values};
 }
 function canvasAudienceMatches(config: CanvasWizardConfig["audience"], user: UserRecord,workspaceId="local") {
- const inSegments=config.segmentIds.every(id=>canvasSegmentMatches(id,user,workspaceId));
- const matches=(filter:CanvasFilter)=>canvasFilterMatches(filter,user,workspaceId);
- const filtersMatch=!config.filters.length||(config.filterOperator==='AND'?config.filters.every(matches):config.filters.some(matches));
- return inSegments&&filtersMatch&&!config.exclusionFilters.some(matches)&&!config.exitSegmentIds.some(id=>canvasSegmentMatches(id,user,workspaceId))&&!config.exitFilters.some(matches);
+ const query=canvasAudienceQuery(config,workspaceId);
+ return Boolean(db().prepare(`SELECT 1 FROM users u WHERE u.id=? AND (${query.sql})`).get(user.id,...query.values));
 }
 export function previewCanvasAudience(audience:CanvasWizardConfig['audience'],workspaceId='local',lookup?:string){
  const config=normalizeCanvasWizard({audience}).audience;
  // Validate every rule even for an empty population or short-circuited OR group.
  for(const list of [config.filters,config.exclusionFilters,config.exitFilters])validateSegmentTagFilters({filters:list,workspaceId});
- const users=(db().prepare(`SELECT id FROM users u WHERE ${audienceProfileWorkspaceSQL('u')}=? ORDER BY id`).all(workspaceId) as {id:string}[]).map(row=>getUser(row.id)!).filter(Boolean),matched=users.filter(user=>canvasAudienceMatches(config,user,workspaceId));
+ const query=canvasAudienceQuery(config,workspaceId),matchedIds=new Set((db().prepare(`SELECT id FROM users u WHERE ${query.sql}`).all(...query.values) as {id:string}[]).map(row=>row.id));
+ const users=(db().prepare(`SELECT id FROM users u WHERE ${audienceProfileWorkspaceSQL('u')}=? ORDER BY id`).all(workspaceId) as {id:string}[]).map(row=>getUser(row.id)!).filter(Boolean),matched=users.filter(user=>matchedIds.has(user.id));
  const found=lookup?users.find(user=>user.id===lookup||user.email.toLowerCase()===lookup.toLowerCase()):undefined;
  return {total:users.length,matching:matched.length,reachable:matched.filter(user=>user.reachable).length,...(lookup?{lookup:{found:Boolean(found),userId:found?.id,matchesFilters:Boolean(found&&matched.some(user=>user.id===found.id))}}:{})};
 }
@@ -2700,6 +2750,16 @@ function enterCanvasUsers(canvasId:string,options:CanvasEntryOptions={}):CanvasR
  if(graph.variants?.length&&entry.config?.variantTargets!==undefined)for(const variant of graph.variants.filter(variant=>variant.weight>0))if(typeof targets[variant.id]!=='string'||!graph.nodes.some(node=>node.id===targets[variant.id])||!graph.edges.some(([from,to])=>from===entry.id&&to===targets[variant.id]))issues.push('Connect every positive-weight Canvas variant to its entry step.');
  if(issues.length)throw new Error(issues.join(' '));
  if(wizard)previewCanvasAudience(wizard.audience,workspaceId);
+ // Compile every branch before activation, including paths with no current users.
+ for(const node of graph.nodes){
+  if(node.kind==='destination'&&node.config?.destinationType==='agent'){
+   const target=getResource(String(node.config.destinationId));
+   if(!target||!['ai-decisioning','cohorts'].includes(target.type)||target.type==='cohorts'&&target.data.provider!=='decisioning_studio_agent'||target.status==='Archived'||String(target.data.workspaceId??'local')!==workspaceId)throw new Error('Choose a Decisioning destination from this workspace.');
+   if(target.data.engine==='linucb-v1')requireActiveDecisioningDestination(target.id,workspaceId);
+  }
+  if(node.kind==='branch'&&node.config)canvasStepAudienceQuery(node.config,workspaceId);
+  if(node.kind==='audience_paths'&&Array.isArray(node.config?.paths))for(const path of node.config.paths)canvasStepAudienceQuery(path,workspaceId);
+ }
  const timestamp=new Date(options.at??now()).toISOString(),runId=uid('canvasrun'),state=new CanvasRuntimePersistence(db());
  return canvasRuntimeAtomic(()=>{
   db().prepare('UPDATE resources SET status=status WHERE id=?').run(canvasId);
@@ -2804,7 +2864,7 @@ async function processCanvasDeliveryJobs(timestamp:string,limit:number){
    if(frequency)finishFrequencyDispatch(frequency,false);
    const policy=frequencyPolicy(send),currentFrequency:FrequencyDispatch={...frequency,workspaceId,userId,entityType:'canvas',entityId:canvasId,channel,dispatchId:frequency?.dispatchId??row.id,timestamp,obey:policy.frequencyCapping,count:!policy.excludeFromFrequencyCount};
    if(!reserveFrequencyDispatch(currentFrequency).allowed){state.put('delivery',workspaceId,canvasId,keys,{completedAt:timestamp},'Frequency capped');resumeCanvasRuntimeJob(data,timestamp);results.push({id:row.id,status:'Frequency capped'});continue;}
-   const profile={...user.attributes,first_name:user.firstName,email:user.email,user_id:user.id,country:user.country,canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},message=compileCanvasRuntimeMessage(draft,user,profile),recipient=canvasRuntimeRecipient(channel,user);
+   const profile={...user.attributes,first_name:user.firstName,email:user.email,user_id:user.id,country:user.country,dispatch_id:currentFrequency.dispatchId,canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},message=compileCanvasRuntimeMessage(draft,user,profile),recipient=canvasRuntimeRecipient(channel,user);
    if(channel!=='webhook'&&!recipient)throw new Error(`The user has no ${channel} delivery address or device token.`);
    const delivery=channel==='webhook'?await(async()=>{const result=await deliverManagedWebhook(normalizeWebhookVariants(draft)[0],{...webhookContext(user),canvas_context:objectValue(data.context),canvas_entry_properties:objectValue(data.entryProperties)},'en');if(!result.delivered)throw new Error('The configured webhook did not accept this request.');return{mode:'provider',status:'delivered',delivered:true};})():await dispatchPreparedMessage({...draft,config:{...draft.config,runtimeDispatchId:row.id}},recipient,message);
    finishFrequencyDispatch(currentFrequency,['accepted','delivered'].includes(delivery.status));
@@ -2879,7 +2939,7 @@ export async function processCanvasSmsDeliveries(limit=100,at=now()){
    const send=normalizeCanvasWizard(canvas.data.wizard).send,workspaceQuiet=send.quietMode==='workspace'?canvasWorkspaceQuietHours(workspaceId):null,quiet={quietHours:send.quietEnabled,quietStart:workspaceQuiet?.start??send.quietStart,quietEnd:workspaceQuiet?.end??send.quietEnd},zone=String(user.attributes.timezone??user.attributes.time_zone??'UTC'),quietNow=inQuietHours(new Date(timestamp),quiet,zone),otherProcessing=db().prepare("SELECT count(*) AS n FROM resources WHERE id!=? AND status='Processing' AND json_extract(data_json,'$.workspaceId')=? AND (type='canvas-sms-deliveries' OR type='canvas-runtime-state' AND json_extract(data_json,'$.kind')='delivery') AND json_extract(data_json,'$.startedAt')>=?").get(job.id,workspaceId,new Date(Date.parse(timestamp)-60000).toISOString()) as {n:number};
    if(workspaceRateLimited(timestamp,otherProcessing.n,workspaceId)||canvasMessageRateLimited(canvasId,'sms',timestamp,job.id)||quietNow&&send.quietFallback==='next_available'){const minute=new Date(timestamp);minute.setUTCSeconds(0,0);const dueAt=quietNow?nextAllowedDeliveryTime(new Date(timestamp),quiet,zone).toISOString():new Date(minute.getTime()+60000).toISOString();updateResource(job.id,{status:'Pending',data:{...job.data,dueAt}});results.push({id:job.id,status:'Deferred'});continue;}
    if(quietNow){updateResource(job.id,{status:'Skipped',data:{...job.data,completedAt:timestamp,reason:'quiet_hours'}});resumeCanvasSmsDelivery(job,false,timestamp);results.push({id:job.id,status:'Skipped'});continue;}
-   const snapshot=normalizeSmsSnapshot(job.data.snapshot),profile:Record<string,unknown>={...smsProfile(user),canvas_context:objectValue(job.data.context),canvas_entry_properties:objectValue(job.data.entryProperties)},issues=smsCapabilityIssues(snapshot,group);if(issues.length)throw new Error(issues.join(' '));
+   const snapshot=normalizeSmsSnapshot(job.data.snapshot),profile:Record<string,unknown>={...smsProfile(user),dispatch_id:frequencyContext.dispatchId,canvas_context:objectValue(job.data.context),canvas_entry_properties:objectValue(job.data.entryProperties)},issues=smsCapabilityIssues(snapshot,group);if(issues.length)throw new Error(issues.join(' '));
    const message=compileSmsSnapshot(snapshot,profile,url=>shortenMessageLink(url,canvasId,userId,String(job.data.nodeId)),smsWorkspaceVariables(workspaceId,profile,canvasId)),to=String(profile.phone??profile.phone_number??'').replace(/[ ()-]/g,'');
    if(!/^\+[1-9]\d{7,14}$/.test(to))throw new Error('The user does not have a valid SMS phone number.');
    const decision=reserveFrequencyDispatch(frequencyContext);
@@ -3326,7 +3386,7 @@ export function smsWorkspaceVariables(workspaceId:string,profile:Record<string,u
  const catalogs=listCatalogs().filter(row=>row.status!=='Archived'&&String(row.data.workspaceId??'local')===workspaceId),campaign=getCampaign(ownerId),canvas=getCanvas(ownerId);
  const catalogItems=Object.fromEntries(catalogs.map(row=>[row.name,listCatalogItems(row.id).map(item=>({id:item.id,name:item.name,...item.fields}))]));
  const selections:Record<string,Array<Record<string,unknown>>>={};
- for(const recommendation of scoped('recommendations')){const catalog=catalogs.find(row=>row.id===recommendation.data.catalogId),selection=catalog?getCatalogSelection(catalog.id,String(recommendation.data.selectionName)):null;if(catalog&&selection)selections[recommendation.name]=selectCatalogRows(listCatalogItems(catalog.id),selection,profile,`${catalog.id}:${recommendation.name}`).map(row=>({id:row.id,name:row.name,...row.fields}));}
+ for(const catalog of catalogs)for(const selection of listCatalogSelections(catalog.id))selections[`${catalog.name} ${selection.name}`]=selectCatalogRows(listCatalogItems(catalog.id),selection,profile,`${catalog.id}:${selection.name}`).map(row=>({id:row.id,name:row.name,...row.fields}));
  const preferenceLinks:Record<string,string>={},preferenceUser=getUser(String(profile.user_id??''));
  if(preferenceUser&&String(preferenceUser.attributes.workspaceId??preferenceUser.attributes.workspace_id??'local')===workspaceId)for(const center of listPreferenceCenters(workspaceId).filter(row=>row.status==='Active'&&row.publishedVersion!==null)){const link=createPreferenceCenterLink(center.id,preferenceUser.id);if(link)preferenceLinks[center.id]=`${messagePublicOrigin()}/preferences/${center.id}?${new URLSearchParams({user:preferenceUser.id,token:link.token})}`;}
  const sms={...objectValue(profile.sms),subscribed_state:Object.fromEntries(scopedSubscriptionIds(workspaceId).map(id=>[id,getAudienceUserSubscriptionState(id,preferenceUser&&String(preferenceUser.attributes.workspaceId??preferenceUser.attributes.workspace_id??'local')===workspaceId?preferenceUser.id:'')]))};
@@ -3334,13 +3394,13 @@ export function smsWorkspaceVariables(workspaceId:string,profile:Record<string,u
    const published = publishedLandingData(row);
    return typeof published?.slug === "string" ? [[row.id, typeof published.url === "string" && /^https:\/\//i.test(published.url) ? published.url : `${messagePublicOrigin()}/pages/${encodeURIComponent(published.slug)}`]] : [];
  });
- return{content_blocks:Object.fromEntries(scoped('content-blocks').map(row=>[row.name,String(row.data.content??'')])),__catalogs:catalogItems,__catalogSelections:selections,campaign:campaign&&String(campaign.config.workspaceId??'local')===workspaceId?{name:campaign.name,api_id:campaign.id,message_name:profile.message_name??profile.variant_name,message_api_id:profile.message_api_id??profile.variant_api_id,dispatch_id:profile.dispatch_id}:{},canvas:canvas&&canvas.workspaceId===workspaceId?{name:canvas.name,api_id:canvas.id}:{},canvas_entry_properties:objectValue(profile.canvas_entry_properties),canvas_context:objectValue(profile.canvas_context),sms,whats_app:objectValue(profile.whats_app??profile.whatsapp),whatsapp:objectValue(profile.whats_app??profile.whatsapp),event_properties:objectValue(profile.event_properties),api_trigger_properties:objectValue(profile.api_trigger_properties),most_recently_used_device:objectValue(profile.most_recently_used_device),preference_center:preferenceLinks,landing_page:Object.fromEntries(landingPages)};
+ return{product_recommendation:recommendationLiquidObject(reference=>resolveRecommendationItems(db(),workspaceId,reference,String(profile.user_id??''),{dispatchId:typeof profile.dispatch_id==='string'?profile.dispatch_id:undefined,mode:'real'}).items),content_blocks:Object.fromEntries(scoped('content-blocks').map(row=>[row.name,String(row.data.content??'')])),__catalogs:catalogItems,__catalogSelections:selections,campaign:campaign&&String(campaign.config.workspaceId??'local')===workspaceId?{name:campaign.name,api_id:campaign.id,message_name:profile.message_name??profile.variant_name,message_api_id:profile.message_api_id??profile.variant_api_id,dispatch_id:profile.dispatch_id}:{},canvas:canvas&&canvas.workspaceId===workspaceId?{name:canvas.name,api_id:canvas.id}:{},canvas_entry_properties:objectValue(profile.canvas_entry_properties),canvas_context:objectValue(profile.canvas_context),sms,whats_app:objectValue(profile.whats_app??profile.whatsapp),whatsapp:objectValue(profile.whats_app??profile.whatsapp),event_properties:objectValue(profile.event_properties),api_trigger_properties:objectValue(profile.api_trigger_properties),most_recently_used_device:objectValue(profile.most_recently_used_device),preference_center:preferenceLinks,landing_page:Object.fromEntries(landingPages)};
 }
 function scopedSubscriptionIds(workspaceId:string){return listSubscriptionGroups().filter(group=>group.status!=='Archived'&&group.channel==='SMS'&&audienceSubscriptionGroupWorkspace(group.id)===workspaceId).map(group=>group.id);}
 export function emailWorkspaceLiquid(workspaceId?:string): WorkspaceLiquid {
   const scoped=(type:string)=>listResources(type).filter(row=>row.status!=='Archived'&&(workspaceId===undefined||String(row.data.workspaceId??'local')===workspaceId));
   const catalogs = scoped("catalogs");
-  return { footer: getEmailPreferences().data.pages.footer.enabled ? getEmailPreferences().data.pages.footer.html : "", contentBlocks: Object.fromEntries(scoped("content-blocks").map(row => [row.name,workspaceContentBlockHtml(String(row.data.content ?? ""), row.data.width)])), promotionCodes: Object.fromEntries(scoped("promotion-codes").map(row => [row.name, Array.isArray(row.data.codes) ? row.data.codes as string[] : []])), catalogItems: Object.fromEntries(catalogs.map(catalog => [catalog.name.toLowerCase(), listCatalogItems(catalog.id)])), catalogSelections: Object.fromEntries(catalogs.map(catalog => [catalog.name.toLowerCase(), listCatalogSelections(catalog.id)])) };
+  return { resolveRecommendation:(reference,profile)=>resolveRecommendationItems(db(),workspaceId??'local',reference,String(profile.user_id??''),{dispatchId:typeof profile.dispatch_id==='string'?profile.dispatch_id:undefined,mode:'real'}).items,footer: getEmailPreferences().data.pages.footer.enabled ? getEmailPreferences().data.pages.footer.html : "", contentBlocks: Object.fromEntries(scoped("content-blocks").map(row => [row.name,workspaceContentBlockHtml(String(row.data.content ?? ""), row.data.width)])), promotionCodes: Object.fromEntries(scoped("promotion-codes").map(row => [row.name, Array.isArray(row.data.codes) ? row.data.codes as string[] : []])), catalogItems: Object.fromEntries(catalogs.map(catalog => [catalog.name.toLowerCase(), listCatalogItems(catalog.id)])), catalogSelections: Object.fromEntries(catalogs.map(catalog => [catalog.name.toLowerCase(), listCatalogSelections(catalog.id)])) };
 }
 
 function assertModuleUnique(type: string, data: Record<string, unknown>, id?: string) {
@@ -3414,7 +3474,7 @@ function attributeCanvasConversions(userId:string,event:{name:string;properties?
   }
  }
 }
-export function trackProfileEvent(input: { userId: string; name: string; properties?: Record<string, unknown>; productId?: string; price?: number; quantity?: number; currency?: string; createdAt?: string }) {
+export function trackProfileEvent(input: { userId: string; name: string; source?: "session" | "custom" | "order" | "uninstall" | "purchase"; properties?: Record<string, unknown>; productId?: string; price?: number; quantity?: number; currency?: string; createdAt?: string }) {
   const profile=getUser(input.userId);if(!profile)throw new Error('User not found.');const workspaceId=String(userProfileWorkspace(profile));
   if (!input.name.trim()) throw new Error("Event name is required.");
   if (!input.productId && listResources("event-blocklist").some(row => row.name === input.name && row.status === "Blocked")) throw new Error("Tracking is blocked for this custom event.");
@@ -3423,7 +3483,10 @@ export function trackProfileEvent(input: { userId: string; name: string; propert
     const product = listResources("products").find(row => row.data.productId === input.productId);
     if (product?.data.trackingEnabled === false) throw new Error("Purchase tracking is disabled for this product.");
   }
-  const timestamp=input.createdAt??now();if(!Number.isFinite(new Date(timestamp).getTime()))throw new Error("Choose a valid event timestamp.");
+  if(input.source!==undefined&&!["session","custom","order","uninstall","purchase"].includes(input.source))throw new Error("Choose a valid event source.");
+  if(input.source==="purchase"&&!input.productId||input.productId&&input.source!==undefined&&input.source!=="purchase")throw new Error("A purchase source requires a matching purchase object.");
+  if(input.createdAt!==undefined&&(typeof input.createdAt!=="string"||!Number.isFinite(Date.parse(input.createdAt))))throw new Error("Choose a valid event timestamp.");
+  const timestamp=input.createdAt===undefined?now():new Date(input.createdAt).toISOString();
   const event = createResource({ type: "user-events", name: input.name, status: "Recorded", data: { ...input, workspaceId,createdAt: timestamp } });
   attributeCampaignConversions(input.userId,input,event.id,timestamp);
   attributeCanvasConversions(input.userId,input,event.id,timestamp);
@@ -3519,7 +3582,7 @@ export function prepareEmailMessage(message: { id?: string; subject?: string; bo
   const user = getUser(userId); const profile = { ...user?.attributes, user_id: user?.id, subscribed: user?.subscribed, first_name: user?.firstName, email: user?.email, country: user?.country, ...custom };
   const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
   const base = (process.env.BRAZE_PUBLIC_URL ?? (deploymentHost ? `https://${deploymentHost}` : "http://localhost:3100")).replace(/\/$/, "");
-  const trackingScope={nodeId:message.config?.canvasNodeId??message.config?.nodeId,test:kind==='test',seed:kind==='seed'};
+  const trackingScope={nodeId:message.config?.canvasNodeId??message.config?.nodeId,test:kind==='test',seed:kind==='seed',runtimeDispatchId:message.config?.runtimeDispatchId,decisioning:message.config?.decisioning};
   const subscriptionIdentity = { userId: linkUserId, previewOnly: kind === "test" && !linkUserId, expiresAt: Date.now() + 30 * 86400000 };
   const unsubscribe = createResource({ type: "email-subscription-token", name: "Email subscription link", data: { ...subscriptionIdentity, campaignId: message.id, ...trackingScope, action: "unsubscribe" } });
   const optIn = createResource({ type: "email-subscription-token", name: "Email opt-in link", data: { ...subscriptionIdentity, action: "optIn" } });

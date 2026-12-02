@@ -1,5 +1,5 @@
 import { Liquid } from "liquidjs";
-import { brazeLiquidSource,registerBrazeRuntimeTags } from "./email-liquid.ts";
+import { brazeLiquidSource,registerBrazeRuntimeTags,recommendationLiquidObject } from "./email-liquid.ts";
 // Row-based email editor data model mirroring the Braze drag-and-drop builder:
 // a message is a stack of rows, each row holds one or more columns (cells),
 // and every cell holds a stack of content blocks.
@@ -248,6 +248,7 @@ export type WorkspaceCatalogSelection = {
   resultLimit: number;
 };
 export type WorkspaceLiquid = {
+  resolveRecommendation?: (reference:string,profile:Record<string,unknown>)=>Array<Record<string,unknown>>;
   footer?: string;
   contentBlocks?: Record<string, string>;
   promotionCodes?: Record<string, string[]>;
@@ -282,7 +283,7 @@ export function resolveLiquidPreview(source: string, user: PreviewUser = default
   engine.registerTag("renderblock", { parse(token) { this.name = token.args.replace(/^['"]|['"]$/g, ""); }, render() { return workspace?.contentBlocks?.[String(this.name)] ?? ""; } });
   engine.registerTag("promotion_code", { parse(token) { this.name = token.args.replace(/^['"]|['"]$/g, ""); }, render() { return (workspace?.promotionCodes?.[String(this.name)] ?? [])[0] ?? ""; } });
   const prepared = source.replace(/\{\{\s*\$\{email_footer\}\s*\}\}/g, () => workspace?.footer ?? "");
-  try { return String(engine.parseAndRenderSync(brazeLiquidSource(prepared), { ...profile, braze: { ...profile, email_address: profile.email }, custom_attribute: profile, content_blocks: workspace?.contentBlocks ?? {}, items: [] })); }
+  try { return String(engine.parseAndRenderSync(brazeLiquidSource(prepared), { ...profile, braze: { ...profile, email_address: profile.email }, custom_attribute: profile, content_blocks: workspace?.contentBlocks ?? {}, product_recommendation:recommendationLiquidObject(reference=>{if(!workspace?.resolveRecommendation)throw new Error(`Item recommendation ${reference} is unavailable in this render context.`);return workspace.resolveRecommendation(reference,profile);}), items: [] })); }
   catch (error) { if (strict) throw error; return `Liquid preview error: ${error instanceof Error ? error.message.replace(/[<>]/g, "") : "Check your template syntax."}`; }
 }
 

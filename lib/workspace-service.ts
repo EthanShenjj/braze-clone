@@ -169,6 +169,13 @@ export async function workspaceAction(module: string, input: Record<string, unkn
   if (module === "agents" && action === "run") {
     const record = getResource(String(input.id));
     if (!record || !["canvas-step-agents", "data-agents", "catalog-agents", "ai-decisioning"].includes(record.type)) throw new WorkspaceValidationError("Agent not found.");
+    if(record.type==='ai-decisioning'&&record.data.engine==='linucb-v1'){
+      const workspaceId=resourceScope(record);
+      if(input.workspaceId!==undefined&&input.workspaceId!==workspaceId)throw new WorkspaceValidationError('Agent not found in this workspace.');
+      if(record.status!=='Active')throw new WorkspaceValidationError('Promote and launch this agent in Decisioning Studio first.');
+      const {processDecisioningWork}=await import('./decisioning-service');
+      return processDecisioningWork({workspaceId,agentId:record.id,limit:1});
+    }
     if (!process.env.WORKSPACE_AI_ENDPOINT || !process.env.WORKSPACE_AI_API_KEY) throw new WorkspaceValidationError("Configure WORKSPACE_AI_ENDPOINT and WORKSPACE_AI_API_KEY on the server to run agents.");
     // Keep provider configuration on the server; no model is fabricated when unavailable.
     const endpoint = new URL(process.env.WORKSPACE_AI_ENDPOINT);

@@ -20,13 +20,13 @@ export function validateInAppSnapshot(value: unknown): asserts value is InAppVar
   for (const text of strings) engine.parse(brazeLiquidSource(text));
 }
 
-export function prepareInAppPreview(value: unknown, profile: Record<string, unknown> = {}) {
+export function prepareInAppPreview(value: unknown, profile: Record<string, unknown> = {},variables:Record<string,unknown>={}) {
   validateInAppSnapshot(value);
   const variant = structuredClone(traditionalAppearance(value,String(profile.colorScheme??profile.theme??"light")));
   const platform=String(profile.platform??"iOS");
   variant.pages=variant.pages.map(page=>({...page,buttons:page.buttons?.map(button=>platformInAppButton(button,platform))}));
   if(variant.traditional)variant.traditional.bodyAction=platformInAppButton(variant.traditional.bodyAction,platform);
-  const render = (text: string) => renderBrazeLiquid(text, profile);
+  const render = (text: string) => renderBrazeLiquid(text, profile,variables);
   const cleanHtml = (html: string) => sanitizeHtml(html, {
     allowedTags: [...sanitizeHtml.defaults.allowedTags, "html", "head", "body", "style", "img", "button", "input", "select", "option", "label", "form", "meta"],
     allowedAttributes: { "*": ["class", "id", "style", "lang", "role", "aria-label"], a: ["href", "target"], img: ["src", "alt", "width", "height"], input: ["type", "name", "placeholder", "value"], button: ["type"], meta: ["name", "content", "charset"] },

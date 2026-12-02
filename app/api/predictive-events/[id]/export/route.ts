@@ -1,0 +1,3 @@
+import {exportPredictiveScores,predictiveResponse} from '@/lib/predictive-service';
+export const runtime='nodejs';
+export async function GET(request:Request,context:{params:Promise<{id:string}>}){let csv:string|undefined;const error=await predictiveResponse(async()=>{csv=exportPredictiveScores((await context.params).id,new URL(request.url).searchParams.get('workspaceId')??'local','event');return{};});if(csv===undefined)return error;return new Response(csv,{headers:{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="prediction-scores.csv"','Cache-Control':'no-store'}});}

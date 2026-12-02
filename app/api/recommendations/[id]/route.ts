@@ -1,18 +1,19 @@
-import { getRecommendation, updateRecommendation } from "@/lib/braze-store";
-import { readRecommendationCookie, writeRecommendationCookie } from "@/lib/recommendation-cookie";
-
-export const runtime = "nodejs";
-
-export async function GET(_request: Request, context: RouteContext<"/api/recommendations/[id]">) {
-  const { id } = await context.params;
-  const recommendation = getRecommendation(id) ?? await readRecommendationCookie(id);
-  return recommendation ? Response.json(recommendation) : Response.json({ error: "Recommendation not found" }, { status: 404 });
+import {mlBody,mlResponse,MLRuntimeError} from '@/lib/ml-common';
+import {createRecommendationDraft,getRecommendationDetail,updateRecommendationDraft} from '@/lib/recommendation-service';
+export const runtime='nodejs';
+type Context={params:Promise<{id:string}>};
+export function GET(request:Request,context:Context){
+  return mlResponse(async()=>getRecommendationDetail((await context.params).id,new URL(request.url).searchParams.get('workspaceId')??'local'));
 }
-
-export async function PATCH(request: Request, context: RouteContext<"/api/recommendations/[id]">) {
-  const { id } = await context.params;
-  const recommendation = updateRecommendation(id, await request.json(), await readRecommendationCookie(id));
-  if (!recommendation) return Response.json({ error: "Recommendation not found" }, { status: 404 });
-  await writeRecommendationCookie(recommendation);
-  return Response.json(recommendation);
+export function PATCH(request:Request,context:Context){
+  return mlResponse(async()=>{
+    const input=await mlBody(request),{id}=await context.params;
+    if(input.recoverDraft===true){
+      const {readRecommendationCookie}=await import('@/lib/recommendation-cookie');
+      const copy=await readRecommendationCookie(id);
+      if(input.workspaceId!=='local'||!copy||copy.status!=='Draft'||(copy.data as Record<string,unknown>).workspaceId&&((copy.data as Record<string,unknown>).workspaceId!=='local'))throw new MLRuntimeError('Local draft recovery is unavailable.',404);
+      return createRecommendationDraft({workspaceId:'local',name:copy.name,description:copy.description,data:copy.data},id);
+    }
+    return updateRecommendationDraft(id,input);
+  });
 }

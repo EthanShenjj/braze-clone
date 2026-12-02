@@ -1,4 +1,5 @@
 "use client";
+import RecommendationInserter from "./recommendation-inserter";
 
 // Row-based email editors replicating the Braze builder: drag-and-drop rows and
 // blocks, per-kind properties, rich text, languages, link management, template
@@ -191,6 +192,7 @@ export function PersonalizationMenu({ title, onInsert }: { title: string; onInse
 
 const personalizationTypes = [
   ["Catalog Items", "Catalog"],
+  ["Item Recommendation", "Recommendations"],
   ["Default Attributes", "User profile"],
   ["Custom Attributes", "Custom attributes"],
   ["Campaign", "Campaign"],
@@ -248,7 +250,7 @@ function CatalogPersonalizationPanel({ data, onInsert, onClose }: { data: Catalo
           {personalizationTypes.map(([label]) => <option key={label}>{label}</option>)}
         </select>
       </label>
-      {type === "Catalog Items" ? <>
+      {type === "Item Recommendation" ? <RecommendationInserter onInsert={onInsert}/> : type === "Catalog Items" ? <>
         <label>Catalog name
           <select className={!catalogId ? styles.placeholderSelect : undefined} aria-label="Catalog name" value={catalogId} disabled={data.loading} onChange={event => resetCatalog(event.target.value)}>
             <option value="">{data.loading ? "Loading catalogs…" : "Select a Catalog"}</option>

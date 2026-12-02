@@ -1,13 +1,41 @@
-import { Liquid } from "liquidjs";
+import { Liquid, Drop } from "liquidjs";
 
 // Braze names (${first_name}, custom_attribute.${key}) become ordinary Liquid lookups.
 export function brazeLiquidSource(source: string) {
-  return source.replace(/(custom_attribute|event_properties|api_trigger_properties|campaign|canvas_entry_properties|canvas_context|canvas|context|most_recently_used_device|sms|whats_app|whatsapp|content_blocks|preference_center|landing_page)((?:\.[A-Za-z_]\w*)*)\.\$\{([^}]+)\}/g, (_m, scope,path,key) => `${scope}${path}[${JSON.stringify(key)}]`).replace(/\$\{([^}]+)\}/g, (_m, key) => `braze[${JSON.stringify(key)}]`);
+  return source.replace(/(\{%\s*assign\s+[A-Za-z_]\w*\s*=\s*)\{\{\s*(product_recommendation[\s\S]*?)\s*\}\}(\s*%\})/g,'$1$2$3').replace(/(product_recommendation|custom_attribute|event_properties|api_trigger_properties|campaign|canvas_entry_properties|canvas_context|canvas|context|most_recently_used_device|sms|whats_app|whatsapp|content_blocks|preference_center|landing_page)((?:\.[A-Za-z_]\w*)*)\.\$\{([^}]+)\}/g, (_m, scope,path,key) => `${scope}${path}[${JSON.stringify(key)}]`).replace(/\$\{([^}]+)\}/g, (_m, key) => `braze[${JSON.stringify(key)}]`);
+}
+/** Liquid resolves only the object member used by the executed template branch. */
+export function recommendationLiquidObject(resolve:(reference:string)=>Array<Record<string,unknown>>) {
+ const cache=new Map<string,Array<Record<string,unknown>>>();
+ return new class extends Drop {
+  liquidMethodMissing(reference:string){
+   if(typeof reference!=='string'||!reference||reference.length>150)throw new Error('Choose an item recommendation.');
+   if(!cache.has(reference))cache.set(reference,resolve(reference));
+   return cache.get(reference);
+  }
+ };
 }
 export class AbortMessageError extends Error {constructor(reason="Message aborted."){super(`Message aborted: ${reason}`);this.name="AbortMessageError";}}
 export function registerBrazeRuntimeTags(engine:Liquid){
  engine.registerTag('message_extras',{parse(token){this.args=token.args;},render(ctx){const match=String(this.args).match(/^:key\s+(\S+)\s+:value\s+([\s\S]+)$/);if(!match)throw new Error('Message Extras require a key and value.');const extras=ctx.get(['__messageExtras']) as Record<string,unknown>|undefined;if(extras)extras[match[1]]=match[2];return '';}});
- engine.registerTag('catalog_selection_items',{parse(token){this.args=token.args;},render(ctx){const name=String(this.args).trim().replace(/^['"]|['"]$/g,''),selections=ctx.get(['__catalogSelections']) as Record<string,unknown[]>|undefined;if(!selections?.[name])throw new Error(`Item recommendation ${name} is unavailable in this render context.`);ctx.bottom().items=selections[name];return '';}});
+ engine.registerTag('catalog_selection_items',{
+  parse(token){this.args=token.args;},
+  render(ctx){
+   const args=String(this.args).trim();
+   // The previous SMS composer emitted a single JSON-quoted recommendation name.
+   const legacy=/^"(?:[^"\\]|\\.)*"$/.test(args);
+   const recommendations=legacy?ctx.get(['product_recommendation']):undefined;
+   if(recommendations instanceof Drop){
+    ctx.bottom().items=ctx.get(['product_recommendation',JSON.parse(args)]);
+    return '';
+   }
+   const name=[...args.matchAll(/"([^"]*)"|'([^']*)'|([^\s]+)/g)].map(match=>match[1]??match[2]??match[3]).join(' ');
+   const selections=ctx.get(['__catalogSelections']) as Record<string,unknown[]>|undefined;
+   if(!selections||!Object.hasOwn(selections,name))throw new Error(`Catalog Selection ${name} is unavailable in this render context.`);
+   ctx.bottom().items=selections[name];
+   return '';
+  }
+ });
  engine.registerTag("abort_message",{parse(token){this.reason=token.args.replace(/^\(|\)$/g,"");},render(ctx){throw new AbortMessageError(String(engine.evalValueSync(String(this.reason),ctx)??"Message aborted."));}});
  engine.registerTag("connected_content",{parse(token){this.args=token.args;},render(ctx){const args=String(this.args),url=args.split(/\s/)[0].replace(/^['"]|['"]$/g,""),name=/:save\s+([a-zA-Z_]\w*)/.exec(args)?.[1]??"connected",responses=ctx.get(["__connectedContent"]) as Record<string,unknown>|undefined;if(!responses||!Object.hasOwn(responses,url))throw new Error(`Connected Content is unavailable for ${url}. Configure the allowed host and render on the server.`);ctx.bottom()[name]=responses[url];return"";}});
   engine.registerTag("catalog_items",{parse(token){this.args=token.args;},render(ctx){const args=String(this.args).match(/"[^"]*"|'[^']*'|[^\s]+/g)?.map(s=>s.replace(/^['"]|['"]$/g,""))??[],name=args.shift()??"",catalogs=ctx.get(["__catalogs"]) as Record<string,Array<Record<string,unknown>>>|undefined;if(!catalogs?.[name])throw new Error(`Catalog ${name} is unavailable in this render context.`);ctx.bottom().items=args.map(id=>catalogs[name].find(row=>String(row.id)===id)).filter(Boolean);return"";}});

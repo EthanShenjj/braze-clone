@@ -745,6 +745,13 @@ export const audienceFilterCatalog:CampaignFilterCategory[] = [
     "description": "App uninstall behavior and date",
     "fields": [
       {
+        "label": "Churn Risk Score",
+        "description": "Users by the churn risk score of a selected prediction",
+        "field": "churn_risk_score"
+      },
+      { "label": "Event Likelihood Score", "description": "Users by the event likelihood score of a selected prediction", "field": "event_likelihood_score" },
+      { "label": "Event Likelihood Category", "description": "Users by the likelihood category of a selected prediction", "field": "event_likelihood_category" },
+      {
         "label": "Intelligent Channel",
         "description": "Users by their most active channel in the last 6 months",
         "field": "intelligent_channel"

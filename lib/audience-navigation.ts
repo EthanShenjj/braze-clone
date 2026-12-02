@@ -4,6 +4,9 @@ const legacyLocalWorkspaces=new Set(['local','6aa75e37db69160082adb7ae']);
 function workspace(id:string):string{return legacyLocalWorkspaces.has(id)?'local':id;}
 export function audiencePathContext(pathname:string):AudiencePathContext {
  const path=pathname.split(/[?#]/,1)[0].replace(/\/$/,'');let match:RegExpMatchArray|null;
+ if((match=path.match(/^\/decisioning_studio\/agents\/([^/]+)(?:\/|$)/)))return{workspaceId:workspace(match[1])};
+ if((match=path.match(/^\/engagement\/predictions\/predictions\/([^/]+)$/)))return{workspaceId:workspace(match[1])};
+ if((match=path.match(/^\/engagement\/predictions\/[^/]+\/([^/]+)$/)))return{workspaceId:workspace(match[1])};
  if((match=path.match(/^\/engagement\/global_message_settings\/global-message-settings\/([^/]+)$/)))return{page:'frequency-capping-rules',workspaceId:workspace(match[1])};
  if((match=path.match(/^\/engagement\/global_message_settings\/global-control-settings\/([^/]+)$/)))return{page:'global-control-group',workspaceId:workspace(match[1])};
  if((match=path.match(/^\/engagement\/segmenter\/edit\/([^/]+)\/([^/]+)$/)))return{page:'segments',segmentId:match[1],workspaceId:workspace(match[2])};

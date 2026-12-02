@@ -1,4 +1,5 @@
 "use client";
+import RecommendationInserter from "./recommendation-inserter";
 
 import "grapesjs/dist/css/grapes.min.css";
 
@@ -208,6 +209,7 @@ function liquidSnippet(type: PersonalizationType, attribute: string, fallback: s
     "WhatsApp Properties": "whatsapp_properties", "Item Recommendation": "recommendations",
     "Advanced Event Properties": "event_properties", "Message Extras": "message_extras",
   };
+  if (type === "Item Recommendation") return `{% assign items = product_recommendation[${JSON.stringify(attribute)}] %}`;
   if (type === "Translation Tags") return `{% translation ${attribute} %}`;
   const namespace = namespaces[type];
   const base = namespace ? `{{${namespace}.\${${attribute}}}}` : `{{\${${attribute}}}}`;
@@ -255,7 +257,8 @@ function PersonalizationPanel({ onClose, onInsert, customAttributes }: { onClose
     <header className={styles.personalizationHead}><h2>Add Personalization</h2><button aria-label="Close" onClick={onClose}><X /></button></header>
     <div className={styles.personalizationForm}>
       <label>Personalization type<select aria-label="Personalization type" autoFocus value={type} onChange={event => changeType(event.target.value as PersonalizationType)}>{personalizationTypes.map(option => <option key={option}>{option}</option>)}</select></label>
-      {type !== "Catalog Items" && <>
+      {type === "Item Recommendation" && <RecommendationInserter onInsert={onInsert}/>}
+      {type !== "Catalog Items" && type !== "Item Recommendation" && <>
         <label>Attribute<AttributeCombobox value={attribute} options={attributeOptions} loading={(type === "Custom Attributes" || type === "Nested Custom Attributes") && customAttributes.loading} onChange={setAttribute}/></label>
         {customAttributes.error && (type === "Custom Attributes" || type === "Nested Custom Attributes") && <p className={styles.personalizationError}>{customAttributes.error}</p>}
         <label><span className={styles.personalizationLabel}>Default value <span className={styles.optionalLabel}>(Optional)</span><span className={styles.infoIcon} title="Used when the selected attribute is empty."><Info aria-hidden="true" /></span></span><input aria-label="Default value" placeholder="Enter default value" value={fallback} onChange={event => setFallback(event.target.value)}/></label>
@@ -268,9 +271,9 @@ function PersonalizationPanel({ onClose, onInsert, customAttributes }: { onClose
       {catalog && method === "selection" && <label>Selection<select value={selectionName} onChange={event => setSelectionName(event.target.value)}><option value="">Select a Selection</option>{data.selections.map(item => <option key={item.name}>{item.name}</option>)}</select></label>}
       {catalog && <fieldset className={styles.optionFieldset}><legend>Fields <span>Select output fields</span></legend><div className={styles.fieldGrid}>{availableFields.map(field => <label key={field} className={fields.includes(field) ? styles.checkedOption : undefined}><input type="checkbox" checked={fields.includes(field)} onChange={() => setFields(toggle(fields, field))}/><span>{field}</span></label>)}</div></fieldset>}
       </>}
-      <label className={styles.snippetLabel}>Liquid Snippet<div className={styles.snippetField}><code>{snippet}</code><button type="button" aria-label="Copy Liquid snippet" onClick={copy}><Copy /></button></div></label>
+      {type !== "Item Recommendation" && <><label className={styles.snippetLabel}>Liquid Snippet<div className={styles.snippetField}><code>{snippet}</code><button type="button" aria-label="Copy Liquid snippet" onClick={copy}><Copy /></button></div></label>
       {copied && <span className={styles.copyFeedback}>Copied</span>}
-      {complete && <button type="button" className={styles.insertSnippet} onClick={() => onInsert(snippet)}>Insert into message</button>}
+      {complete && <button type="button" className={styles.insertSnippet} onClick={() => onInsert(snippet)}>Insert into message</button>}</>}
     </div>
   </section>;
 }

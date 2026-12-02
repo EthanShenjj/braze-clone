@@ -32,10 +32,11 @@ npm run dev
 5. Canvas 草稿可保存和刷新恢复；模拟运行会记录用户节点路径，消息事件进入活动日志与报表。Demo Lab 可生成去重的打开/点击回执。
 6. Search Users 可查询合成用户并修改本地订阅状态；Campaign 的可达人数会读取更新后的用户数据。
 
-Canvas 的到期步骤可通过 Demo Lab 推进时钟后执行；当前没有常驻调度 Worker。逐页功能修复及尚未完成的外部能力见[2026-10-27 功能修复记录](docs/workspace-function-repair-2026-10-27.md)。页面可进入和本地功能通过，不代表 Braze 全量功能或像素 1:1 验收通过。
+Canvas 的到期步骤可通过 Demo Lab 推进时钟后执行，也可通过 `npm run canvas:worker` 常驻调度；持久部署见 [自托管配置](docs/deployment/self-hosted-sqlite.md)。逐页功能修复及尚未完成的外部能力见[2026-10-27 功能修复记录](docs/workspace-function-repair-2026-10-27.md)。页面可进入和本地功能通过，不代表 Braze 全量功能或像素 1:1 验收通过。
 
 ## 新增工作区功能
 
+- Predictive Events：五步创建、Python LightGBM 真实训练、分数分析与导出、独立定时更新，并支持 Segment / Campaign / Canvas 预测筛选和用户画像。安装 Python 环境并运行常驻 Worker，详见 [LightGBM 配置与数据要求](docs/deployment/predictive-events-lightgbm.md)。
 - Feature Flags：有序规则、稳定百分比分流、属性与用户资格检查。
 - Landing Pages / Surveys：草稿、发布快照、公开访问页、邮件订阅同意与表单提交。
 - 数据：CSV 校验和档案更新、手动数据同步、字段映射转换、用户事件与购买事件。
@@ -69,3 +70,5 @@ Webhook 只接受 HTTP/HTTPS 及标准端口 80/443；目标主机必须在 `WEB
 - 工作区模型校验：`npm run test:workspace`
 - 完整模型回归：`node --experimental-transform-types --test tests/*.test.mjs`
 - 隔离数据库 API 回归：`python3 tests/workspace-api.py`
+
+The local BrazeAI Suite includes Churn/Events predictions, four recommendation engines and Decisioning Studio Go/Pro. See [runtime and operations](docs/deployment/brazeai-suite.md) for algorithms, source mappings, UI flows and worker setup.

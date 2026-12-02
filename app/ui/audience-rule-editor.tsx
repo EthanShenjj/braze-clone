@@ -48,6 +48,7 @@ export default function AudienceRuleEditor({rule,capabilities,change}:AudienceRu
  const resources=(rows:Resource[]|undefined)=>(rows??[]).map(row=>({id:row.id,label:row.name}));
  const resource=(label:string,value:string,rows:Resource[]|undefined,onChange:(value:string)=>void,optional=false,presentation?:{placeholder?:string;anyLabel?:string|null})=><ChoiceField key={label} label={label} value={value} options={resources(rows)} change={onChange} optional={optional} {...presentation} empty={`No ${label.toLowerCase()} options are available in this workspace.`}/>;
  const fields:ReactNode[]=[];
+ if(['event_likelihood_score','event_likelihood_category','churn_risk_score'].includes(rule.field))fields.push(resource('Prediction',String(params.predictionId??''),capabilities?.predictions?.filter(item=>rule.field==='churn_risk_score'?item.kind==='churn':item.kind!=='churn'),value=>setParam('predictionId',value)));
  if(prefix==='membership'){
   const kind=parts[1],key=kind==='segment'?'segmentId':kind==='extension'?'extensionId':'importId',label=kind==='segment'?'Segment':kind==='extension'?'Segment Extension':'CSV import';
   fields.push(resource(label,String(params[key]??''),kind==='segment'?capabilities?.segments:kind==='extension'?capabilities?.extensions:capabilities?.csvImports,value=>setParam(key,value)));

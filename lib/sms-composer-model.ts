@@ -18,7 +18,7 @@ export function smsPersonalizationSnippet(type:SmsPersonalizationType, attribute
   if(type==='Message Extras')return attribute&&options.value?`{% message_extras :key ${attribute} :value ${options.value} %}`:'';
   if(!attribute)return '';
   if(type==='Catalog Items')return `{% catalog_items ${JSON.stringify(attribute)}${options.itemIds?.trim()?' '+options.itemIds.trim().split(/[,\s]+/).map(id=>JSON.stringify(id)).join(' '):''} %}`;
-  if(type==='Item Recommendation')return `{% catalog_selection_items ${JSON.stringify(attribute)} %}`;
+  if(type==='Item Recommendation')return '{% assign items = product_recommendation['+JSON.stringify(attribute)+'] %}';
   const scopes:Partial<Record<SmsPersonalizationType,string>>={'Campaign Attributes':'campaign','API Trigger Properties':'api_trigger_properties','WhatsApp Properties':'whats_app'};
   if(scopes[type])return `{{${scopes[type]}.${'${'+attribute+'}'}${fallback?` | default: '${escape(fallback)}'`:''}}}`;
   return audiencePersonalizationSnippet(type as Parameters<typeof audiencePersonalizationSnippet>[0],type==='Advanced Event Properties'?options.property??'':attribute,fallback,options.path);

@@ -18,4 +18,6 @@ data
 tests
 docs
 __pycache__
+.venv*
+.superpowers
 .DS_Store
