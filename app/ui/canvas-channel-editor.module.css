@@ -4,3 +4,5 @@
 .channelList { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .channelList button, .channelList select { font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid #c9c6d0; border-radius: 6px; background: white; color: #242136; }
 .channelList button[aria-pressed="true"] { color: #4f28a2; border-color: #7645cb; background: #f2ecff; }
+
+.channelChoices { display: flex; flex-wrap: wrap; gap: 8px; border: 1px solid #dcd7e5; padding: 10px; width: 100%; }

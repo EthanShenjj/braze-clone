@@ -1,6 +1,6 @@
-import { authorizeWorkspaceFeature, workspaceFeatureAccess, WorkspaceFeatureError } from "@/lib/workspace-feature-auth";
+import { authorizeWorkspaceFeature, workspaceFeatureAccess, workspaceOptimizationPaused, WorkspaceFeatureError } from "@/lib/workspace-feature-auth";
 import { asObject, DataPlatformError, platformConfig, platformKind, workspaceKey, type DataPlatformConfig } from "@/lib/data-platform/model";
-import { configFromRequest, getQueryResults, platformSnapshot, queryCsv, queuePlatformAction, replayPlatformBatch, runWarehouseQuery, savePlatform, testPlatformConnection } from "@/lib/data-platform/service";
+import { configFromRequest, getQueryResults, platformSnapshot, previewExtensionMembership, queryCsv, queuePlatformAction, replayPlatformBatch, runWarehouseQuery, savePlatform, testPlatformConnection } from "@/lib/data-platform/service";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ kind: string }> };
@@ -44,10 +44,20 @@ export async function POST(request: Request, context: Context) {
     const input = asObject(JSON.parse(text));
     const workspace = workspaceKey(input.workspaceId);
     authorizeWorkspaceFeature(request, workspace, "data.read");
+    if (kind === "extension" && input.action === "preview") {
+      authorizeWorkspaceFeature(request, workspace, "data.write");
+      if (workspaceOptimizationPaused(workspace)) return json({error:"SQL membership preview is paused in this workspace."},503);
+      return json({ membership: await previewExtensionMembership(workspace, input) });
+    }
     if (input.action === "test" || kind === "query" && ["preview", "execute"].includes(String(input.action))) {
       const { config, job } = configFromRequest(workspace, kind, input);
       if (piiConfig(config)) authorizeWorkspaceFeature(request, workspace, "data.pii");
-      if (input.action === "test") return json(await testPlatformConnection(workspace, config));
+      if (kind === "extension" && input.action === "preview") {
+      authorizeWorkspaceFeature(request, workspace, "data.write");
+      if (workspaceOptimizationPaused(workspace)) return json({error:"SQL membership preview is paused in this workspace."},503);
+      return json({ membership: await previewExtensionMembership(workspace, input) });
+    }
+    if (input.action === "test") return json(await testPlatformConnection(workspace, config));
       if (config.kind === "query") return json(await runWarehouseQuery(workspace, config, input.action === "preview", job));
     }
     authorizeWorkspaceFeature(request, workspace, "data.write");

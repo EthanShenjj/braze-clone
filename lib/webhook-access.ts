@@ -76,11 +76,30 @@ export function webhookPermissionError(request:Request, workspaceId:string, surf
 }
 
 const secretKey = /authorization|token|secret|password|api[-_ ]?key|credential/i;
+function redactJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactJson);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, secretKey.test(key) ? hidden : redactJson(item)]));
+}
+function redactedBody(value: unknown) {
+  if (typeof value !== "string" || !value) return value;
+  try { return JSON.stringify(redactJson(JSON.parse(value)), null, 2); }
+  catch { return hidden; }
+}
 const hideText = (value:unknown) => typeof value==="string"&&value ? hidden : value;
 function maskedWebhookUrl(value:unknown):unknown {
   if (typeof value!=="string"||!value) return value;
   const origin = /^https?:\/\/([a-z0-9.-]+)(?::\d+)?(?=[/?#]|$)/i.exec(value);
-  return origin ? origin[0]+"/Hidden" : hidden;
+  if (!origin) return hidden;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || /(?:slack\.com|discord(?:app)?\.com|office\.com|webhook\.office\.com|powerautomate\.com|zapier\.com|logic\.azure\.com|teams\.microsoft\.com)$/i.test(url.hostname) ||
+      /[{}%]|(?:secret|token|api[-_]?key|credential|password)/i.test(url.pathname)) return origin[0]+"/Hidden";
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()]) if (secretKey.test(key)) url.searchParams.set(key, hidden);
+    return url.toString();
+  } catch { return hidden; }
 }
 
 /** A viewer can see that a credential is selected and inspect non-sensitive message metadata. */
@@ -92,12 +111,13 @@ export function webhookViewerData<T>(value:T, forceWebhook=false):T {
     if (key==="credentialId"||key==="credentialEnv") return [key,hideText(item)];
     if (underWebhook) {
       if (key==="url"||key==="requestUrl") return [key,maskedWebhookUrl(item)];
-      if (["body","message","savedBody","requestBody","responseBody"].includes(key)) return [key,hideText(item)];
+      if (["body","message","savedBody","requestBody"].includes(key)) return [key,redactedBody(item)];
+      if (key==="responseBody") return [key,hideText(item)];
       if (key==="translations") return [key,{}];
       if (["headers","requestHeaders","responseHeaders","jsonPairs"].includes(key)&&Array.isArray(item)) {
         return [key,item.map(entry=>{
           const pair=object(entry);
-          return {...pair,value:key==="jsonPairs"||secretKey.test(String(pair.key??pair.name??""))?hideText(pair.value):pair.value};
+          return {...pair,value:secretKey.test(String(pair.key??pair.name??""))?hideText(pair.value):key==="jsonPairs"&&pair.kind==="json"?redactedBody(pair.value):pair.value};
         })];
       }
     }
@@ -108,7 +128,7 @@ export function webhookViewerData<T>(value:T, forceWebhook=false):T {
 
 export function webhookSurfaceView<T>(request:Request, workspaceId:string,surface:Surface,value:T,forceWebhook=false):T {
   const access=webhookAccess(request,workspaceId);
-  return access.select(surface)||!access.configured&&!webhookCredentialIds(value).length ? value : webhookViewerData(value,forceWebhook);
+  return access.test(surface)||!access.configured&&!webhookCredentialIds(value).length ? value : webhookViewerData(value,forceWebhook);
 }
 
 export function withoutWebhookCredentialIds<T>(value:T):T {

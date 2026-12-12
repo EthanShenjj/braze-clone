@@ -6,8 +6,8 @@ import { initializeEventFeed } from "./event-feed";
 import { DataPlatformError, frequency, isoTime, platformConfig, readOnlyStatement, requiredText, workspaceKey, type DataPlatformConfig, type DataPlatformKind } from "./model";
 import { prepareShare } from "./sharing";
 import { snowflakeWarehouse, warehouseConfigured, type Warehouse, type WarehouseProfile, type WarehouseResult } from "./snowflake";
-import { assertLease, bindRemoteIdentity, claimJob, dataDatabase, eligibleJobs, finishJob, jobConfig, jobView, readJob, requestJob, runView, saveDataJob, type DataJob, type RunRecord } from "./store";
-import { checkSource, prepareExtension, prepareSource, type PreparedBatch } from "./warehouse-sync";
+import { assertLease, assertVersion, bindRemoteIdentity, claimJob, dataDatabase, eligibleJobs, finishJob, jobConfig, jobView, readJob, requestJob, runView, saveDataJob, type DataJob, type RunRecord } from "./store";
+import { checkSource, prepareExtension, prepareSource, previewExtension, type PreparedBatch } from "./warehouse-sync";
 
 type Connect = (workspaceId: string, profile: WarehouseProfile) => Warehouse;
 type Runtime = { connect: Connect; upload: ObjectWriter };
@@ -78,6 +78,25 @@ export async function testPlatformConnection(workspace: string, config: DataPlat
     await warehouse.execute("SELECT CURRENT_ROLE(), CURRENT_REGION()", [], 1);
   }
   return { configured: true, verified: true };
+}
+
+export async function previewExtensionMembership(workspace: string, input: Record<string, unknown>, runtime: Runtime = defaultRuntime) {
+  const config = platformConfig("extension", input.config);
+  if (config.kind !== "extension") throw new DataPlatformError("Choose a SQL Segment Extension.");
+  const job = input.id ? readJob(workspace, "extension", requiredText(input.id, "a configuration ID")) : undefined;
+  if (job) assertVersion(job, input.version);
+  const previous = job ? jobConfig(job) : undefined;
+  const useCursor = previous?.kind === "extension" && previous.mode === config.mode && previous.sql === config.sql;
+  const at = new Date().toISOString();
+  const state = { ...job, id: job?.id ?? "", workspace_id: workspace, cursor: useCursor ? job?.cursor ?? null : null,
+    request_action: null } as DataJob;
+  const result = await previewExtension(state, config, runtime.connect(workspace, "query"), at);
+  if (job) {
+    const current = readJob(workspace, "extension", job.id);
+    if (current.version !== job.version || current.cursor !== job.cursor || current.last_success_at !== job.last_success_at)
+      throw new DataPlatformError("The membership changed during preview. Run the preview again.", 409);
+  }
+  return result;
 }
 
 export function queuePlatformAction(workspace: string, kind: DataPlatformKind, input: Record<string, unknown>, at = new Date().toISOString()) {

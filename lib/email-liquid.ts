@@ -69,6 +69,25 @@ function connectedContentRequest(args:string,url:string,source:string):Connected
   ...(cacheMaxAge===undefined||noCache?{}:{cacheMaxAge}),...(userSpecific?{userSpecific}:{})};
 }
 export function registerBrazeRuntimeTags(engine:Liquid){
+ const blockDepth = new WeakMap<object, number>();
+ engine.registerTag("renderblock", {
+  parse(token) {
+   this.name = token.args.trim().replace(/^['"]|['"]$/g, "");
+  },
+  render(ctx) {
+   const name = String(this.name);
+   const blocks = ctx.get(["content_blocks"]) as Record<string, unknown> | undefined;
+   if (!blocks || !Object.hasOwn(blocks, name)) return "";
+   const source = blocks[name];
+   if (typeof source !== "string") return "";
+   const depth = blockDepth.get(ctx) ?? 0;
+   if (depth >= 2) return "";
+   blockDepth.set(ctx, depth + 1);
+   try { return engine.renderSync(engine.parse(brazeLiquidSource(source)), ctx); }
+   finally { blockDepth.set(ctx, depth); }
+  },
+ });
+
  engine.registerFilter('as_json_string', value => JSON.stringify(value) ?? '');
  engine.registerFilter('time_zone', (value, zone) => zonedLiquidTime(value, String(zone)));
  engine.registerTag('message_extras',{parse(token){this.args=token.args;},render(ctx){const match=String(this.args).match(/^:key\s+(\S+)\s+:value\s+([\s\S]+)$/);if(!match)throw new Error('Message Extras require a key and value.');const extras=ctx.get(['__messageExtras']) as Record<string,unknown>|undefined;if(extras)extras[match[1]]=match[2];return '';}});

@@ -12,6 +12,9 @@ import sendingStyles from "./braze-sending.module.css";
 import sourceStyles from "./email-source.module.css";
 import { EmailSourceTools,EmailAttachments,InboxVision,type EmailAttachment } from "./email-source-tools";
 import { campaignVariants, variantDraft } from "@/lib/campaign-shared";
+import { messageAssistScope } from "@/lib/campaign-shared";
+import type { AssistContext } from "./canvas-ai-assist";
+import ShareMessagePreview from "./share-message-preview";
 import { NativeMessagePreview } from "./message-controls";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import {
@@ -785,7 +788,7 @@ export function BrazeEmailDndEditor({ locale, draft, variantName, save, onClose,
       {leftMode === "personalization"
         ? <CatalogPersonalizationPanel data={catalogData} onInsert={insertPersonalization} onClose={() => setLeftMode("content")} />
         : <>
-          <EmailContentNavigation locale={locale} active={leftMode} onNavigate={setLeftMode} onClose={()=>void saveAndClose()} onInsert={text=>{const row=makeRow(1,[{...defaultBlock("Paragraph"),text}]);commitRows([...rows,row]);}}
+          <EmailContentNavigation assistScope={messageAssistScope(draft)} locale={locale} active={leftMode} onNavigate={setLeftMode} onClose={()=>void saveAndClose()} onInsert={text=>{const row=makeRow(1,[{...defaultBlock("Paragraph"),text}]);commitRows([...rows,row]);}}
             linksPanel={<div className={styles.leftPanel}><b>{translate(locale, "Link Management")}</b>
             {links.length ? links.map(link => <div className={styles.linkRow} key={link.key}>
               <span className={styles.linkKind}>{link.kind}</span>
@@ -1351,6 +1354,9 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
           <p className={styles.tSubject}>{subjectLine}</p>
           {(multichannelChannels.length ? multichannelChannels : ["Email", "Push notification"]).map(channel => <div key={channel} style={{ border: "1px solid #d9d5df", borderRadius: 8, padding: 10, marginBottom: 8 }}><small>{channel}</small><p style={{ margin: "4px 0 0", fontSize: 13 }}>{multichannelContent[channel] || messageBody || `Write the ${channel.toLowerCase()} message`}</p></div>)}
         </div>}
+        {draft.id&&["email","push"].includes(draft.channel??"")&&<ShareMessagePreview source="campaign" workspaceId={workspaceId} sourceId={draft.id}
+          draft={{...selectedEmailDraft,body:isEmail?(htmlBody||selectedEmailDraft.body||plainBody):selectedEmailDraft.body}}
+          language={previewLanguage} plain={isEmail&&selectedEmailDraft.config?.emailEditorMode==="plain"}/>}
         <div style={{ marginTop: 16 }}>
           <button className={styles.sendButton} disabled={state === "sending" || previewBusy || mode === "random" && (!randomPreviewId || isEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.trim())) || (mode === "random" || isEmail || isWhatsapp || draft.channel === "sms") && !recipient.trim()} onClick={() => void send()}>{state === "sending" ? "Sending…" : isWhatsapp ? "Record simulated test" : isEmail ? delivery?.configured&&delivery.enabled?"Send test":"Prepare test" : "Send test"}</button>
         </div>
@@ -1371,7 +1377,8 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
 
 // --- Shared message editor (html / plain / template / operator) -----------------
 
-export function EmailMessageEditor({ locale, mode, variantName, draft, save, onClose, onSendingSettings, onModeChange, onOpenTest }: {
+export function EmailMessageEditor({ locale, mode, variantName, draft, save, onClose, onSendingSettings, onModeChange, onOpenTest, assistContext }: {
+  assistContext?: AssistContext;
   locale: Locale;
   mode: EditorMode;
   variantName: string;
@@ -1382,11 +1389,12 @@ export function EmailMessageEditor({ locale, mode, variantName, draft, save, onC
   onModeChange: (mode: EditorMode) => void;
   onOpenTest: () => void;
 }) {
-  if (mode === "drag") return <GrapesEmailEditor locale={locale} draft={draft} variantName={variantName} save={save} onClose={onClose} onSendingSettings={onSendingSettings} onOpenTest={onOpenTest} />;
-  return <GeneralEmailEditor locale={locale} mode={mode} variantName={variantName} draft={draft} save={save} onClose={onClose} onSendingSettings={onSendingSettings} onModeChange={onModeChange} onOpenTest={onOpenTest} />;
+  if (mode === "drag") return <GrapesEmailEditor assistContext={assistContext} locale={locale} draft={draft} variantName={variantName} save={save} onClose={onClose} onSendingSettings={onSendingSettings} onOpenTest={onOpenTest} />;
+  return <GeneralEmailEditor assistContext={assistContext} locale={locale} mode={mode} variantName={variantName} draft={draft} save={save} onClose={onClose} onSendingSettings={onSendingSettings} onModeChange={onModeChange} onOpenTest={onOpenTest} />;
 }
 
-function GeneralEmailEditor({ locale, mode, variantName, draft, save, onClose, onSendingSettings, onModeChange, onOpenTest }: {
+function GeneralEmailEditor({ locale, mode, variantName, draft, save, onClose, onSendingSettings, onModeChange, onOpenTest, assistContext }: {
+  assistContext?: AssistContext;
   locale: Locale; mode: Exclude<EditorMode, "drag">; variantName: string; draft: EmailCampaignLike;
   save: (patch: SavePatch) => Promise<boolean>; onClose: () => void; onSendingSettings: () => void;
   onModeChange: (mode: EditorMode) => void; onOpenTest: () => void;
@@ -1438,7 +1446,7 @@ function GeneralEmailEditor({ locale, mode, variantName, draft, save, onClose, o
     setGalleryOpen(false);
   };
 
-  const generateOperator = async () => { setOperatorBusy(true);setOperatorError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:operatorPrompt})}),result=await response.json();if(!response.ok)throw new Error(result.error);await save({subject:result.subject,body:result.html,config:{...draft.config,emailEditorMode:"html"}});onModeChange("html");}catch(e){setOperatorError(e instanceof Error?e.message:"Generation failed.");}finally{setOperatorBusy(false);} };
+  const generateOperator = async () => { setOperatorBusy(true);setOperatorError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...assistContext??messageAssistScope(draft),prompt:operatorPrompt})}),result=await response.json();if(!response.ok)throw new Error(result.error);await save({subject:result.subject,body:result.html,config:{...draft.config,emailEditorMode:"html"}});onModeChange("html");}catch(e){setOperatorError(e instanceof Error?e.message:"Generation failed.");}finally{setOperatorBusy(false);} };
 
 
   if (mode === "html") return <section className={sendingStyles.page} aria-label="HTML code editor">

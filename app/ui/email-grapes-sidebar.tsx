@@ -23,8 +23,8 @@ function Numeric({ label, value, onChange, min = 0, max = 1000, suffix = "px", s
 function Alignment({ value, onChange }: { value: string; onChange: (value: string) => void }) { return <div className={styles.control}><span>Alignment</span><div className={styles.segments}>{([['left', AlignLeft], ['center', AlignCenter], ['right', AlignRight]] as const).map(([name, Icon]) => <button key={name} type="button" aria-label={`Align ${name}`} aria-pressed={value === name} onClick={() => onChange(name)}><Icon size={17}/></button>)}</div></div>; }
 function Section({ label, children, initiallyOpen = true }: { label: string; children: ReactNode; initiallyOpen?: boolean }) { const [open, setOpen] = useState(initiallyOpen); return <section className={styles.section}><button type="button" className={styles.sectionHead} aria-expanded={open} onClick={() => setOpen(!open)}>{label}{open ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}</button>{open && children}</section>; }
 
-export default function GrapesSidebar({ editor, selected, tab, onTab, globalStyle, setGlobalStyle, onChange }: {
-  editor: Editor | null; selected: { cid: string; type: string; label: string; attributes: Record<string, string> } | null;
+export default function GrapesSidebar({ editor, selected, tab, onTab, globalStyle, setGlobalStyle, onChange, workspaceId = "local" }: {
+  workspaceId?:string; editor: Editor | null; selected: { cid: string; type: string; label: string; attributes: Record<string, string> } | null;
   tab: "content" | "rows" | "settings"; onTab: (tab: "content" | "rows" | "settings") => void;
   globalStyle: EmailStyle; setGlobalStyle: (style: EmailStyle) => void; onChange: () => void;
 }) {
@@ -35,9 +35,9 @@ export default function GrapesSidebar({ editor, selected, tab, onTab, globalStyl
   useEffect(() => {
     if (rowSource !== "content") return;
     let cancelled = false; setResourcesLoading(true); setResourceError("");
-    void fetch("/api/resources/content-blocks").then(r => r.ok ? r.json() : Promise.reject(new Error("Content Blocks could not be loaded."))).then(data => { if (!cancelled) setContentBlocks(data.data ?? []); }).catch(error => { if (!cancelled) setResourceError(error.message); }).finally(() => { if (!cancelled) setResourcesLoading(false); });
+    void fetch("/api/resources/content-blocks?" + new URLSearchParams({workspaceId})).then(r => r.ok ? r.json() : Promise.reject(new Error("Content Blocks could not be loaded."))).then(data => { if (!cancelled) setContentBlocks((data.data ?? []).filter((row:{status:string;data?:{content?:string}})=>row.status==="Active"&&typeof row.data?.content==="string"&&row.data.content.trim())); }).catch(error => { if (!cancelled) setResourceError(error.message); }).finally(() => { if (!cancelled) setResourcesLoading(false); });
     return () => { cancelled = true; };
-  }, [rowSource]);
+  }, [rowSource,workspaceId]);
   const component = selected ? editor?.getSelected() : undefined;
   const get = (key: string, fallback = "") => String(component?.getAttributes()[key] ?? fallback);
   const update = (attrs: Record<string, string | number>) => { component?.addAttributes(attrs); onChange(); };

@@ -2,12 +2,13 @@
 
 import {useEffect,useState,type FormEvent} from "react";
 import {Card,Notice,WorkspacePage} from "./workspace-kit";
+import { WebhookCredentialHeaders, type HeaderReference } from "./webhook-credential-fields";
 import styles from "./workspace-pages.module.css";
 
 type Access = {configured:boolean;signedIn:boolean;manage:boolean;permissions:string[]};
-type Record = {id:string;name:string;status:string;updatedAt:string;data:{credentialEnv:string;allowedHost?:string;scheme:string;headerName?:string}};
+type Record = {id:string;name:string;status:string;updatedAt:string;data:{credentialEnv:string;allowedHost?:string;includeSubdomains?:boolean;scheme:string;headerName?:string;headerReferences?:HeaderReference[]}};
 const labels: {[key:string]:string} = {manage_app_group:"Manage App Group",edit_canvases:"Edit Canvases",edit_campaigns:"Edit Campaigns",edit_webhook_templates:"Edit Webhook Templates"};
-const empty = {id:"",name:"",status:"Active",credentialEnv:"",allowedHost:"",scheme:"Bearer",headerName:"",updatedAt:""};
+const empty = {id:"",name:"",status:"Active",credentialEnv:"",allowedHost:"",includeSubdomains:false,scheme:"Bearer",headerName:"",headerReferences:[{headerName:"",credentialEnv:""}],updatedAt:""};
 
 export default function WebhookCredentialsWorkspace({workspaceId}:{workspaceId:string}) {
   const [access,setAccess]=useState<Access>(),[rows,setRows]=useState<Record[]>([]),[draft,setDraft]=useState(empty);
@@ -42,10 +43,10 @@ export default function WebhookCredentialsWorkspace({workspaceId}:{workspaceId:s
   };
   const save=async (event:FormEvent)=>{
     event.preventDefault();
-    const {id,name,status,credentialEnv,allowedHost,scheme,headerName,updatedAt}=draft;
+    const {id,name,status,credentialEnv,allowedHost,includeSubdomains,scheme,headerName,headerReferences,updatedAt}=draft;
     const result:Record|null=await send(recordsUrl,id?"PATCH":"POST",{
       ...(id?{id,expectedUpdatedAt:updatedAt}:{}),name,status,
-      data:{credentialEnv,scheme,...(allowedHost?{allowedHost}:{}),...(scheme==="Header"?{headerName}:{})},
+      data:{...(scheme==="Headers"?{headerReferences}:{credentialEnv}),scheme,includeSubdomains,...(allowedHost?{allowedHost}:{}),...(scheme==="Header"?{headerName}:{})},
     });
     if(result){setRows(current=>id?current.map(row=>row.id===id?result:row):[...current,result]);setDraft(empty);}
   };
@@ -69,9 +70,11 @@ export default function WebhookCredentialsWorkspace({workspaceId}:{workspaceId:s
         <form className={styles.grid} onSubmit={save}>
           <label>Name<input className={styles.input} required value={draft.name} onChange={event=>setDraft({...draft,name:event.target.value})}/></label>
           <label>Destination hostname<input className={styles.input} required={!draft.id} placeholder="api.example.com" value={draft.allowedHost} onChange={event=>setDraft({...draft,allowedHost:event.target.value})}/></label>
-          <label>Secret environment variable<input className={styles.input} required placeholder="BRAZE_WEBHOOK_SECRET_SERVICE" value={draft.credentialEnv} onChange={event=>setDraft({...draft,credentialEnv:event.target.value})}/></label>
-          <label>Authentication scheme<select value={draft.scheme} onChange={event=>setDraft({...draft,scheme:event.target.value})}><option>Bearer</option><option>Basic</option><option>Header</option></select></label>
+          <label><input type="checkbox" checked={draft.includeSubdomains} onChange={event=>setDraft({...draft,includeSubdomains:event.target.checked})}/> Include subdomains</label>
+          {draft.scheme!=="Headers"&&<label>Secret environment variable<input className={styles.input} required placeholder="BRAZE_WEBHOOK_SECRET_SERVICE" value={draft.credentialEnv} onChange={event=>setDraft({...draft,credentialEnv:event.target.value})}/></label>}
+          <label>Authentication scheme<select value={draft.scheme} onChange={event=>setDraft({...draft,scheme:event.target.value})}><option>Bearer</option><option>Basic</option><option>Header</option><option value="Headers">Multiple headers</option></select></label>
           {draft.scheme==="Header"&&<label>Header name<input className={styles.input} required value={draft.headerName} onChange={event=>setDraft({...draft,headerName:event.target.value})}/></label>}
+          {draft.scheme==="Headers"&&<WebhookCredentialHeaders rows={draft.headerReferences} change={headerReferences=>setDraft({...draft,headerReferences})}/>}
           <label>Status<select value={draft.status} onChange={event=>setDraft({...draft,status:event.target.value})}><option>Active</option><option>Archived</option></select></label>
           <div><button className="primary" disabled={busy}>Save credential</button>{draft.id&&<button type="button" onClick={()=>setDraft(empty)}>Cancel</button>}</div>
         </form>

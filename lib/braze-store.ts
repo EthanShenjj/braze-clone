@@ -1,3 +1,5 @@
+import { agentTeamIds, consoleAgentTypes, redactAgentSample } from "./agent-console-model";
+import { approvalStatus, type ApprovalEntity, type SectionDecisions } from "./message-approval-sections";
 import { compileKakaoMessage, kakaoConfigurationIssues, kakaoRecipient } from "./kakao-message-model";
 import { canvasAudienceGroups, canvasRateChannelConflict } from "./canvas-wizard-model";
 import { campaignEmailSubscriptionStates } from "./campaign-audience-model";
@@ -84,6 +86,7 @@ import {canvasOptimizerPreviewDraft} from './canvas-optimizer-preview-model';
 import { sampleCatalogId, sampleCatalogRows, sampleRecommendationId } from "./sample-catalog";
 import { sampleSegmentByName, sampleSegments } from "./sample-segments";
 import { deliverWebhook, webhookDeliveryCapability, type WebhookDeliveryOptions, type WebhookDeliveryResult } from "./webhook-delivery";
+import { matchesWebhookCredentialHost } from "./webhook-credential-host";
 import { webhookRetryDelay } from "./webhook-retry";
 import { normalizeWebhookVariants, redactHeaders, renderWebhookBody, renderWebhookText, webhookPreviewUser, webhookRenderLocale, type WebhookVariant } from "./webhook-model";
 import { normalizePreferenceCenterConfig, preferenceCenterDefaultConfig, preferenceConfigIssues,type PreferenceCenterConfig } from "./preference-center-model";
@@ -2097,17 +2100,53 @@ export function preferenceCenterAnalytics(centerId: string) {
   return { views: counts.viewed ?? 0, submissions: counts.submitted ?? 0, failures: counts.submission_failed ?? 0 };
 }
 
-function normalizeWebhookCredential(data:Record<string,unknown>){
- const keys=Object.keys(data);if(keys.some(key=>!["credentialEnv","scheme","headerName","workspaceId","allowedHost"].includes(key)))throw new Error("Choose a server credential reference, authentication scheme and destination host.");
- if(typeof data.credentialEnv!=="string"||!/^[_A-Z][_A-Z0-9]{0,127}$/.test(data.credentialEnv)||!["Bearer","Basic","Header"].includes(String(data.scheme)))throw new Error("Choose a valid managed credential reference and scheme.");
- if(data.scheme==="Header"&&(typeof data.headerName!=="string"||!/^[-!#$%&'*+.^_`|~0-9A-Za-z]+$/.test(data.headerName)||/^(host|content-length|connection|transfer-encoding)$/i.test(data.headerName)))throw new Error("Choose a valid credential header name.");
+function normalizeWebhookCredential(data: Record<string, unknown>) {
+ const fields = ["credentialEnv","scheme","headerName","headerReferences","workspaceId","allowedHost","includeSubdomains"];
+ if (Object.keys(data).some(key => !fields.includes(key))) throw new Error("Choose server credential references and a destination host.");
+ const scheme = String(data.scheme);
+ const validEnv = (value: unknown): value is string => typeof value === "string" && /^[_A-Z][_A-Z0-9]{0,127}$/.test(value);
+ const validHeader = (value: unknown): value is string => typeof value === "string" && value.length <= 128 &&
+   /^[-!#$%&'*+.^_`|~0-9A-Za-z]+$/.test(value) && !/^(host|content-length|connection|transfer-encoding|proxy-.*)$/i.test(value);
+ const references = data.headerReferences;
+ let headerReferences: { headerName: string; credentialEnv: string }[] | undefined;
+ if (scheme === "Headers") {
+  if (!Array.isArray(references) || !references.length || references.length > 10)
+   throw new Error("Add between one and ten credential headers.");
+  const names = new Set<string>();
+  headerReferences = references.map(value => {
+   const {headerName, credentialEnv} = objectValue(value);
+   if (!validHeader(headerName) || !validEnv(credentialEnv) || names.has(headerName.toLowerCase()))
+    throw new Error("Use unique valid header names and environment variable references.");
+   names.add(headerName.toLowerCase());
+   return {headerName,credentialEnv};
+  });
+ } else {
+  if (!["Bearer","Basic","Header"].includes(scheme) || !validEnv(data.credentialEnv))
+   throw new Error("Choose a valid managed credential reference and scheme.");
+  if (scheme === "Header" && !validHeader(data.headerName)) throw new Error("Choose a valid credential header name.");
+ }
  const workspaceId=data.workspaceId??"local";
  if(typeof workspaceId!=="string"||!workspaceId.trim()||workspaceId.length>200)throw new Error("Choose a valid workspace.");
  const allowedHost=typeof data.allowedHost==="string"?data.allowedHost.trim().toLowerCase():"";
  if(data.allowedHost!==undefined&&(!allowedHost||allowedHost.length>253||!/^([a-z0-9-]+\.)*[a-z0-9-]+$/.test(allowedHost)))throw new Error("Enter an exact destination hostname.");
- return {credentialEnv:data.credentialEnv,scheme:String(data.scheme),workspaceId,...(allowedHost?{allowedHost}:{}),...(data.scheme==="Header"?{headerName:String(data.headerName)}:{})};
+ if(data.includeSubdomains!==undefined&&typeof data.includeSubdomains!=="boolean")throw new Error("Choose a valid domain scope.");
+ if(data.includeSubdomains===true&&(!allowedHost||!allowedHost.includes(".")||/^[\d.]+$/.test(allowedHost)))throw new Error("Choose a DNS domain to allow subdomains.");
+ return { scheme, workspaceId, includeSubdomains: data.includeSubdomains===true,
+   ...(allowedHost?{allowedHost}:{}), ...(headerReferences?{headerReferences}:{}),
+   ...(scheme!=="Headers"?{credentialEnv:String(data.credentialEnv)}:{}),
+   ...(scheme==="Header"?{headerName:String(data.headerName)}:{}) };
 }
-export function managedWebhookCredentialMetadata(record:ResourceRecord){return{id:record.id,type:record.type,name:record.name,status:record.status,description:record.description,updatedAt:record.updatedAt,data:{credentialEnv:typeof record.data.credentialEnv==="string"?record.data.credentialEnv:"",scheme:["Bearer","Basic","Header"].includes(String(record.data.scheme))?record.data.scheme:"Bearer",...(typeof record.data.headerName==="string"?{headerName:record.data.headerName}:{}),workspaceId:String(record.data.workspaceId??"local"),...(typeof record.data.allowedHost==="string"?{allowedHost:record.data.allowedHost}:{})}};}
+export function managedWebhookCredentialMetadata(record:ResourceRecord){
+ const {id,type,name,status,description,updatedAt}=record;
+ return {id,type,name,status,description,updatedAt,data:{
+  credentialEnv:typeof record.data.credentialEnv==="string"?record.data.credentialEnv:"",
+  scheme:["Bearer","Basic","Header","Headers"].includes(String(record.data.scheme))?record.data.scheme:"Bearer",
+  ...(Array.isArray(record.data.headerReferences)?{headerReferences:record.data.headerReferences}:{}),
+  ...(typeof record.data.headerName==="string"?{headerName:record.data.headerName}:{}),
+  workspaceId:String(record.data.workspaceId??"local"),includeSubdomains:record.data.includeSubdomains===true,
+  ...(typeof record.data.allowedHost==="string"?{allowedHost:record.data.allowedHost}:{}),
+ }};
+}
 async function deliverManagedWebhook(variant:WebhookVariant,context:Record<string,unknown>,locale="en",attempts?:number,options?:WebhookDeliveryOptions&{workspaceId?:string}){
  if(!variant.credentialId){const result=await deliverWebhook(variant,context,locale,attempts,options),sensitive=result.requestHeaders.filter(header=>/authorization|token|secret|api[-_]?key/i.test(header.key)).map(header=>header.value).filter(Boolean);const scrub=(value:unknown):unknown=>typeof value==="string"?sensitive.reduce((text,secret)=>text.split(secret).join("[redacted]"),value):Array.isArray(value)?value.map(scrub):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,scrub(item)])):value;return scrub(result) as WebhookDeliveryResult;}
  const credential=getResource(variant.credentialId);if(!credential||credential.type!=="webhook-credentials"||credential.status!=="Active"||String(credential.data.workspaceId??"local")!==(options?.workspaceId??"local"))throw new Error("The selected managed credential is unavailable in this workspace.");
@@ -2116,13 +2155,29 @@ async function deliverManagedWebhook(variant:WebhookVariant,context:Record<strin
   let destination:string;
   try{destination=new URL(renderWebhookText(variant.url,context,locale,variant.translations)).hostname.toLowerCase();}
   catch{throw new Error("The Webhook destination could not be resolved for the managed credential.");}
-  if(destination!==settings.allowedHost)throw new Error("The Webhook destination does not match the managed credential's allowed host.");
+  if(!matchesWebhookCredentialHost(destination,settings.allowedHost,settings.includeSubdomains))throw new Error("The Webhook destination does not match the managed credential's allowed host.");
  }
- const secret=process.env[settings.credentialEnv];if(!secret||/[\r\n]/.test(secret))throw new Error("The selected managed credential is unavailable.");
- const headerName=settings.scheme==="Header"?settings.headerName!:"Authorization",encoded=settings.scheme==="Basic"?Buffer.from(secret).toString("base64"):secret,headerValue=settings.scheme==="Basic"?`Basic ${encoded}`:settings.scheme==="Bearer"?`Bearer ${secret}`:secret;
- const resolved={...variant,headers:[...variant.headers.filter(header=>header.key.toLowerCase()!==headerName.toLowerCase()),{id:"managed-credential",key:headerName,value:headerValue}]};
- const redact=(value:unknown):unknown=>typeof value==="string"?[headerValue,secret,encoded].filter(Boolean).sort((a,b)=>b.length-a.length).reduce((text,sensitive)=>text.split(sensitive).join("[redacted]"),value):Array.isArray(value)?value.map(redact):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,redact(item)])):value;
- try{const result=await deliverWebhook(resolved,context,locale,attempts,options),safe=redact(result) as WebhookDeliveryResult;safe.requestHeaders=safe.requestHeaders.map(header=>header.key.toLowerCase()===headerName.toLowerCase()?{...header,value:"[redacted]"}:header);return safe;}catch{throw new Error("Managed Webhook delivery failed. Check the credential availability and request configuration.");}
+ const refs = settings.headerReferences ?? [{headerName:settings.headerName??"Authorization",credentialEnv:settings.credentialEnv!}];
+ const sensitive: string[] = [];
+ const managed = refs.map(({headerName,credentialEnv},index) => {
+  const secret = process.env[credentialEnv];
+  if (!secret || /[\x00-\x1f\x7f]/.test(secret)) throw new Error("The selected managed credential is unavailable.");
+  const encoded = settings.scheme === "Basic" ? Buffer.from(secret).toString("base64") : secret;
+  const value = settings.scheme === "Basic" ? `Basic ${encoded}` : settings.scheme === "Bearer" ? `Bearer ${secret}` : secret;
+  sensitive.push(secret,encoded,value);
+  return {id:"managed-credential-"+index,key:headerName,value};
+ });
+ const applied = new Set(managed.map(header=>header.key.toLowerCase()));
+ const resolved = {...variant,headers:variant.headers.filter(header=>!applied.has(header.key.toLowerCase()))};
+ const values = [...new Set(sensitive)].sort((a,b)=>b.length-a.length);
+ const redact=(value:unknown):unknown=>typeof value==="string"?values.reduce((text,secret)=>text.split(secret).join("[redacted]"),value):Array.isArray(value)?value.map(redact):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).map(([key,item])=>[String(redact(key)),redact(item)])):value;
+ try {
+  const result = await deliverWebhook(resolved,context,locale,attempts,{...options,managedHeaders:managed});
+  result.requestHeaders=result.requestHeaders.filter(header=>!applied.has(header.key.toLowerCase()));
+  return redact(result) as WebhookDeliveryResult;
+ } catch {
+  throw new Error("Managed Webhook delivery failed. Check the credential availability and request configuration.");
+ }
 }
 function webhookContext(user: { id: string; email?: string; firstName?: string; country?: string; attributes?: Record<string, unknown> } | null, custom: Record<string, unknown> = {}): Record<string, unknown> {
   if (!user) return { ...webhookPreviewUser, ...custom };
@@ -2969,6 +3024,22 @@ function validateAudienceLocationResource(type:string,input:{name:string;status?
  if(type==='audience-merge-settings')validateAudienceMergeSettings(input.data??{});
  if(type==='audience-suppression-lists')validateAudienceSuppressionList(input);
 }
+function agentVersionData(agent: ResourceRecord) {
+ const {agentVersionId: _draft, publishedAgentVersionId: _published, ...snapshot} = agent.data;
+ const version = createResourceRecord({type:"agent-versions",name:agent.name,status:agent.status,data:{
+  agentId:agent.id,workspaceId:String(agent.data.workspaceId??"local"),snapshot,description:agent.description,
+ }});
+ return {...snapshot,agentVersionId:version.id,publishedAgentVersionId:agent.status==="Active"?version.id:_published??null};
+}
+
+function agentRuntimeData(agent: ResourceRecord) {
+ const version = typeof agent.data.publishedAgentVersionId==="string" ? getResource(agent.data.publishedAgentVersionId) : null;
+ if(version?.type==="agent-versions"&&version.data.agentId===agent.id&&version.data.workspaceId===String(agent.data.workspaceId??"local"))
+  return {...objectValue(version.data.snapshot),agentVersionId:version.id};
+ if(consoleAgentTypes.includes(agent.type)&&agent.data.agentVersionId)throw new Error("Publish this Agent before using it in a Canvas.");
+ return agent.data;
+}
+
 function createResourceRecord(input: Pick<ResourceRecord, "type" | "name"> & Partial<ResourceRecord>) {
   if(input.type==="canvas")validateFrequencyAssignment(db(),String(input.data?.workspaceId??"local"),objectValue(objectValue(input.data?.wizard).send));
   if(input.type==="frequency-capping-rules")input={...input,data:validateFrequencyResource(db(),input.data??{})};
@@ -2977,14 +3048,24 @@ function createResourceRecord(input: Pick<ResourceRecord, "type" | "name"> & Par
   if (input.type === "global-control-group") throw new Error("Use the versioned Global Control Group endpoint.");
   if (workspaceModules[input.type]) {
     validateModule(input.type, input);
-    if (workspaceModules[input.type].singleton && listResources(input.type).length) throw new Error("Settings already exist. Reload before saving.");
+    if (workspaceModules[input.type].singleton && listResources(input.type).some(row=>input.type!=="approval-workflow" ||
+      String(row.data.workspaceId??"local")===String(input.data?.workspaceId??"local"))) throw new Error("Settings already exist. Reload before saving.");
     assertModuleUnique(input.type, input.data ?? {});
   }
   const record: ResourceRecord = { id: input.id && ["sdk-messages","campaign-jobs","webhook-retries","webhook-hosts","canvas-send-time"].includes(input.type)?input.id:uid("res"), type: input.type, name: input.name, status: input.status ?? "Draft", description: input.description ?? "New local resource", updatedAt: now(), data: input.type === "email-templates" ? { ...emailPreferenceCampaignDefaults(getEmailPreferences().data), ...input.data } : input.type === "content-blocks" ? { emailBlockTheme: getEmailPreferences().data.editor, width: getEmailPreferences().data.editor.blockWidthMode === "full" ? "100%" : getEmailPreferences().data.editor.blockWidth, ...input.data } : input.data ?? {} };
   if(record.type==="segments"){validateSegmentTagFilters(record.data);record.data={...record.data,apiIdentifier:randomUUID(),createdAt:record.updatedAt,createdBy:'Local user',lastEditedBy:'Local user'};}
   if(record.type==='audience-suppression-lists')record.data=normalizeAudienceSuppressionData(record.data,record.status);
   if(record.type==='audience-merge-settings')record.data={...record.data,scheduledEnabledAt:record.data.scheduled?record.updatedAt:null};
-  if(record.type==="webhook-credentials")record.data=normalizeWebhookCredential(record.data);
+  if(record.type==="webhook-credentials"){
+    record.data=normalizeWebhookCredential(record.data);
+    if(listResources("webhook-credentials").some(row=>row.data.workspaceId===record.data.workspaceId&&row.name.trim().toLowerCase()===record.name.trim().toLowerCase()))
+      throw new Error("This Webhook credential name is already used.");
+  }
+  if (consoleAgentTypes.includes(record.type)) {
+    delete record.data.agentVersionId;
+    delete record.data.publishedAgentVersionId;
+    record.data = agentVersionData(record);
+  }
   if (record.data.tags !== undefined) record.data = { ...record.data, tags: assignTags(db(),record.data.tags,record.type,String(record.data.workspaceId??"local")) };
   db().prepare("INSERT INTO resources VALUES (?, ?, ?, ?, ?, ?, ?)").run(record.id, record.type, record.name, record.status, record.description, record.updatedAt, JSON.stringify(record.data));
   audit("resource", record.id, "created", { type: record.type }); return record;
@@ -3005,6 +3086,9 @@ function updateResourceRecord(id: string, input: { name?: string; status?: strin
   if(existing.type==='audience-merge-settings'&&input.data)input={...input,data:{...input.data,scheduledEnabledAt:input.data.scheduled?(existing.data.scheduled?existing.data.scheduledEnabledAt??existing.updatedAt:now()):null}};
   validateAudienceLocationResource(existing.type,{name:input.name??existing.name,status:input.status??existing.status,description:input.description??existing.description,data:input.data??existing.data});
   if (existing.type === "tag-management") { updateWorkspaceTag(id,{name:input.name,parentId:input.data?.parentId,expectedUpdatedAt},String(existing.data.workspaceId??"local")); return getResource(id)!; }
+  if(existing.type==="webhook-credentials"&&input.name!==undefined&&listResources("webhook-credentials").some(row=>row.id!==id&&
+    String(row.data.workspaceId??"local")===String(existing.data.workspaceId??"local")&&row.name.trim().toLowerCase()===input.name!.trim().toLowerCase()))
+      throw new Error("This Webhook credential name is already used.");
   if(existing.type==="webhook-credentials"&&input.data!==undefined){
     const workspaceId=String(existing.data.workspaceId??"local");
     if(input.data.workspaceId!==undefined&&input.data.workspaceId!==workspaceId)throw new Error("A managed credential cannot move to another workspace.");
@@ -3026,7 +3110,13 @@ function updateResourceRecord(id: string, input: { name?: string; status?: strin
    if(input.data)input={...input,data:{...input.data,apiIdentifier:existing.data.apiIdentifier??input.data.apiIdentifier??randomUUID(),createdAt:existing.data.createdAt,createdBy:existing.data.createdBy,lastEditedBy:'Local user'}};
   }
   if (input.data?.tags !== undefined) input = { ...input, data: { ...input.data, tags: assignTags(db(),input.data.tags,existing.type,String(input.data.workspaceId??existing.data.workspaceId??"local")) } };
-  const updatedAt = existing.type === "frequency-capping-rules" ? new Date(Math.max(Date.now(), Date.parse(existing.updatedAt) + 1)).toISOString() : now();
+  const updatedAt = existing.type === "frequency-capping-rules" || consoleAgentTypes.includes(existing.type) ? new Date(Math.max(Date.now(), Date.parse(existing.updatedAt) + 1)).toISOString() : now();
+  if (consoleAgentTypes.includes(existing.type)) {
+    const data = {...input.data ?? existing.data,workspaceId:String(existing.data.workspaceId??"local"),
+      publishedAgentVersionId: existing.data.publishedAgentVersionId};
+    input = {...input,data:agentVersionData({...existing,...input, name:input.name??existing.name,
+      status:input.status??existing.status,description:input.description??existing.description, data})};
+  }
   db().prepare("UPDATE resources SET name = ?, status = ?, description = ?, updated_at = ?, data_json = ? WHERE id = ?")
     .run(input.name ?? existing.name, input.status ?? existing.status, input.description ?? existing.description, updatedAt, JSON.stringify(input.data ?? existing.data), id);
   audit("resource", id, "updated", { type: existing.type });
@@ -3515,27 +3605,40 @@ export async function testCanvasWebhookStep(canvasId:string,input:Record<string,
  return sendCanvasWebhookTest(canvasId,workspaceId,nodeId,variant,user,profile,typeof input.locale==="string"?input.locale:undefined);
 }
 
-export async function sendCanvasTestMessages(canvasId:string,preview:import('./canvas-preview').CanvasPreviewResult,recipients:Record<string,string>){
+export async function sendCanvasTestMessages(canvasId:string,preview:import('./canvas-preview').CanvasPreviewResult,recipients:Record<string,string>, options?:{users:UserRecord[];override:boolean;retry?:Set<string>}){
+
  const canvas=getCanvas(canvasId),user=getUser(preview.userId);if(!canvas||!user||preview.canvasId!==canvasId||preview.workspaceId!==(canvas.workspaceId??'local')||String(userProfileWorkspace(user))!==preview.workspaceId)throw new Error('Choose a test user from this Canvas workspace.');
  const graph=canvasGraph(canvasResource(canvasId)!),steps=preview.steps.filter(step=>step.status==='passed').flatMap(step=>canvasPreviewMessages(step).filter(message=>message.eligibility?.eligible??step.eligibility.eligible).map(message=>({...step,message})));
- for(const step of steps){const node=graph.nodes.find(node=>node.id===step.nodeId);if(!node||!['message','optimizer'].includes(node.kind)||!step.message||!canvasMessageConfigs(node.config).some(config=>config.channel===step.message.channel))throw new Error('Save the current message configuration before sending a Canvas test.');if(step.message.channel!=='webhook'&&(typeof recipients[step.message.channel]!=='string'||!recipients[step.message.channel].trim()))throw new Error(`Choose a test recipient for ${step.message.channel}.`);}
- for(const step of steps){const channel=step.message!.channel;if(['iam','banner','content'].includes(channel)){const recipient=getUser(recipients[channel].trim());if(!recipient||String(userProfileWorkspace(recipient))!==preview.workspaceId)throw new Error(`Choose a ${channel} test recipient user ID from this workspace.`);}}
- const results:Array<{nodeId:string;channel:string;recipient:string;status:string;mode:string;delivered:boolean;providerId?:string;messageId?:string;reason?:string;error?:string;webhook?:ReturnType<typeof recordWebhookResult>}>=[];
+ for(const step of steps){const node=graph.nodes.find(node=>node.id===step.nodeId);if(!node||!['message','optimizer'].includes(node.kind)||!step.message||!canvasMessageConfigs(node.config).some(config=>config.channel===step.message.channel))throw new Error('Save the current message configuration before sending a Canvas test.');if(!options&&step.message.channel!=='webhook'&&(typeof recipients[step.message.channel]!=='string'||!recipients[step.message.channel].trim()))throw new Error(`Choose a test recipient for ${step.message.channel}.`);}
+ for(const step of steps){const channel=step.message!.channel;if(!options&&['iam','banner','content'].includes(channel)){const recipient=getUser(recipients[channel].trim());if(!recipient||String(userProfileWorkspace(recipient))!==preview.workspaceId)throw new Error(`Choose a ${channel} test recipient user ID from this workspace.`);}}
+ const results:Array<{nodeId:string;channel:string;recipient:string;targetKey?:string;status:string;mode:string;delivered:boolean;providerId?:string;messageId?:string;reason?:string;error?:string;webhook?:ReturnType<typeof recordWebhookResult>}>=[];
  for(const step of steps){
-  const message=step.message!,recipient=message.channel==='webhook'?user.id:recipients[message.channel].trim(),node=graph.nodes.find(item=>item.id===step.nodeId)!,profile={...user.attributes,user_id:user.id,first_name:user.firstName,email:user.email,country:user.country,...preview.profileBefore,...objectValue(message.profile),canvas_context:step.context??{}};
+  const message=step.message!;
+  const targets=message.channel==='webhook'?[user]:options?.users??[user];
+  for(const target of targets){
+  const recipient=message.channel==='webhook'?user.id:options?canvasRuntimeRecipient(message.channel,target):recipients[message.channel].trim();
+  const targetKey=JSON.stringify([step.nodeId,message.channel,target.id]);
+  if(options?.retry&&!options.retry.has(targetKey))continue;
+  if(!recipient){results.push({nodeId:step.nodeId,channel:message.channel,recipient:target.id,targetKey,status:"skipped",mode:"preview",delivered:false,reason:"This tester has no destination for the channel."});continue;}
+  const node=graph.nodes.find(item=>item.id===step.nodeId)!,profile={...user.attributes,user_id:user.id,first_name:user.firstName,email:user.email,country:user.country,...preview.profileBefore,...objectValue(message.profile),canvas_context:step.context??{}};
   const config=canvasMessageConfigs(node.config).find(item=>item.channel===message.channel);
   const authored=node.kind==='optimizer'?canvasOptimizerPreviewDraft(node,message.optimizerSelections??{}):{channel:message.channel,subject:config?.subject,body:config?.message,config};
   const savedDraft:MessageDraft={...authored,id:canvasId,config:{...authored.config,nodeId:node.id,workspaceId:preview.workspaceId}};
   const variantIndex=message.variantId?campaignVariants(savedDraft).findIndex(variant=>variant.id===message.variantId):0;
   if(variantIndex<0)throw new Error('The selected message variant no longer exists. Run the Canvas test again.');
   // Preview text is already rendered. Compile the saved source exactly once with the profile at this step.
+  if(options&&!options.override&&message.channel!=="webhook"){
+   Object.keys(profile).forEach(key=>{if(!["canvas_context","canvas_entry_properties","event_properties","canvas","__connectedContent"].includes(key))delete (profile as Record<string,unknown>)[key];});
+   Object.assign(profile,target.attributes,{user_id:target.id,first_name:target.firstName,email:target.email,country:target.country,external_id:target.id});
+  }
   const draft=variantDraft(savedDraft,variantIndex);
   if(draft.channel==='webhook'){
    const result=await sendCanvasWebhookTest(canvasId,preview.workspaceId,node.id,normalizeWebhookVariants(draft)[0],user,profile);
-   results.push({nodeId:node.id,channel:draft.channel,recipient,...result});continue;
+   results.push({nodeId:node.id,channel:draft.channel,recipient,targetKey,...result});continue;
   }
-  try{const prepared=compileCanvasRuntimeMessage(draft,user,profile,true),delivery=await dispatchForProfile(draft,recipient,user.id,prepared,uid("push_test"),true),sdk=delivery.mode==='sdk'?materializeSdkMessage({...draft,config:{...draft.config,test:true,canvasRunId:uid('canvas_test'),canvasNodeId:node.id}},recipient,prepared,canvasId,String(draft.config?.previewVariantId??'test'),true):null;db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,draft.channel,user.id,`test_${delivery.status}`,now(),JSON.stringify({test:true,nodeId:step.nodeId,message:prepared,delivery,workspaceId:preview.workspaceId,...(sdk?{sdkMessageId:sdk.id}:{})}));results.push({nodeId:step.nodeId,channel:draft.channel,recipient,...delivery,...(sdk?{messageId:sdk.id}:{})});}
-  catch(error){results.push({nodeId:step.nodeId,channel:draft.channel,recipient,status:'failed',mode:'provider',delivered:false,error:error instanceof Error?error.message:'Canvas test delivery failed.'});}
+  try{const prepared=compileCanvasRuntimeMessage(draft,options&&!options.override?target:user,profile,true),delivery=await dispatchForProfile(draft,recipient,target.id,prepared,uid("push_test"),true),sdk=delivery.mode==='sdk'?materializeSdkMessage({...draft,config:{...draft.config,test:true,canvasRunId:uid('canvas_test'),canvasNodeId:node.id}},recipient,prepared,canvasId,String(draft.config?.previewVariantId??'test'),true):null;db().prepare('INSERT INTO message_events VALUES (?,?,?,?,?,?,?)').run(uid('evt'),canvasId,draft.channel,user.id,`test_${delivery.status}`,now(),JSON.stringify({test:true,nodeId:step.nodeId,message:prepared,delivery,workspaceId:preview.workspaceId,...(sdk?{sdkMessageId:sdk.id}:{})}));results.push({nodeId:step.nodeId,channel:draft.channel,recipient,targetKey,...delivery,...(sdk?{messageId:sdk.id}:{})});}
+  catch(error){results.push({nodeId:step.nodeId,channel:draft.channel,recipient,targetKey,status:'failed',mode:'provider',delivered:false,error:error instanceof Error?error.message:'Canvas test delivery failed.'});}
+ }
  }
  return results;
 }
@@ -4070,10 +4173,13 @@ function advanceCanvasUser(graph: CanvasGraph, canvasId: string, runId: string, 
      const config={...current.config},kind=current.kind as 'agent'|'audience_sync'|'destination';
      if(kind==='agent'){
       const agent=getResource(String(config.agentId));if(!agent||!['canvas-step-agents','data-agents','catalog-agents','ai-decisioning'].includes(agent.type)||agent.status==='Archived'||String(agent.data.workspaceId??'local')!==workspaceId)throw new Error('Choose an agent from this Canvas workspace.');
-      if(typeof agent.data.instructions==='string')config.agentInstructions=agent.data.instructions;else if(typeof agent.data.objective==='string')config.agentInstructions=agent.data.objective;
-      validateCanvasAgentFallback(agent.data.fallbackOutput,String(config.outputType),true);
+      const version=agentRuntimeData(agent);
+      config.agentVersionId=version.agentVersionId;
+      if(typeof version.instructions==='string')config.agentInstructions=version.instructions;
+      else if(typeof version.objective==='string')config.agentInstructions=version.objective;
+      validateCanvasAgentFallback(version.fallbackOutput,String(config.outputType),true);
       delete config.fallbackOutput;
-      if(agent.data.fallbackOutput!=null)config.fallbackOutput=structuredClone(agent.data.fallbackOutput);
+      if(version.fallbackOutput!=null)config.fallbackOutput=structuredClone(version.fallbackOutput);
      }
      if(kind==='destination'){
       const agent=getResource(String(config.destinationId));if(!agent||!['ai-decisioning','cohorts'].includes(agent.type)||agent.type==='cohorts'&&agent.data.provider!=='decisioning_studio_agent'||agent.status==='Archived'||String(agent.data.workspaceId??'local')!==workspaceId)throw new Error('Choose a Decisioning Studio destination from this Canvas workspace.');
@@ -4265,7 +4371,7 @@ function enterCanvasUsers(canvasId:string,options:CanvasEntryOptions={}):CanvasR
  for(const node of graph.nodes.filter(node=>node.kind==="agent")){
   const agent=getResource(String(node.config?.agentId));
   if(!agent||!["canvas-step-agents","data-agents","catalog-agents","ai-decisioning"].includes(agent.type)||agent.status==="Archived"||String(agent.data.workspaceId??"local")!==workspaceId)issues.push(`${node.label}: Choose an agent from this workspace.`);
-  else try{validateCanvasAgentFallback(agent.data.fallbackOutput,String(node.config?.outputType),true);}
+  else try{validateCanvasAgentFallback(agentRuntimeData(agent).fallbackOutput,String(node.config?.outputType),true);}
   catch(error){issues.push(`${node.label}: ${error instanceof Error?error.message:"Invalid agent fallback."}`);}
  }
  const retryLimit=messagePrioritizationLimits(db(),workspaceId).retryDays;
@@ -4689,11 +4795,24 @@ function writeCanvasAgentOutput(data:Record<string,unknown>,value:unknown,timest
  const values={...objectValue(existing?.data.values),[String(config.outputVariable)]:value};
  db().prepare("INSERT INTO resources(id,type,name,status,description,updated_at,data_json) VALUES(?,'canvas-context',?,'Active','',?,?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,data_json=excluded.data_json").run(id,'Canvas context',timestamp,JSON.stringify({workspaceId,canvasId,runId,userId,values}));
 }
+function recordCanvasAgentRun(data: Record<string, unknown>, status: string, elapsed: number, output: unknown, error?: string) {
+ const config=objectValue(data.config), agent=getResource(String(config.agentId??""));
+ if(!agent||!consoleAgentTypes.includes(agent.type)||String(agent.data.workspaceId??"local")!==data.workspaceId)return;
+ createResource({type:"agent-runs",name:agent.name,status,data:{
+  workspaceId:data.workspaceId,agentId:agent.id,versionId:config.agentVersionId??null,teamIds:agentTeamIds(agent.data),
+  source:"Canvas step",durationMs:elapsed,
+  input:{canvasId:data.canvasId,nodeId:data.nodeId,outputType:config.outputType},
+  output:output===undefined?null:{type:Array.isArray(output)?"array":typeof output},
+  error:error?redactAgentSample(error):null,
+ }});
+}
+
 async function processCanvasConnectorJobs(timestamp:string,limit:number){
  const state=new CanvasRuntimePersistence(db()),rows=db().prepare("SELECT id,data_json FROM resources WHERE type='canvas-runtime-state' AND json_extract(data_json,'$.kind')='connector' AND status IN ('Pending','Configuration required','Accepted') AND json_extract(data_json,'$.dueAt')<=? ORDER BY json_extract(data_json,'$.dueAt'),id LIMIT ?").all(timestamp,limit) as {id:string;data_json:string}[],results:Array<{id:string;status:string;error?:string}>=[];
  for(const row of rows){
   if(!db().prepare("UPDATE resources SET status='Processing',updated_at=? WHERE id=? AND status IN ('Pending','Configuration required','Accepted')").run(timestamp,row.id).changes)continue;
   const data=parseJson(row.data_json,{} as Record<string,unknown>),workspaceId=String(data.workspaceId),canvasId=String(data.canvasId),userId=String(data.userId),nodeId=String(data.nodeId),keys=[String(data.runId),userId,nodeId],kind=data.connectorKind as 'agent'|'audience_sync'|'destination';
+  const started=Date.now();
   try{
    const canvas=canvasResource(canvasId),user=getUser(userId);if(!canvas||canvas.status!=='Active'||String(canvas.data.workspaceId??'local')!==workspaceId||!user||userProfileWorkspace(user)!==workspaceId){state.put('connector',workspaceId,canvasId,keys,{error:'The Canvas or user is no longer active in this workspace.'},'Cancelled');resumeCanvasRuntimeJob(data,timestamp,true,'Connector cancelled because its Canvas or user is no longer active in this workspace.');results.push({id:row.id,status:'Cancelled'});continue;}
    if(canvasRuntimeUserExited(canvasId,userId,String(data.runId),timestamp)){state.put('connector',workspaceId,canvasId,keys,{exitedAt:timestamp,reason:'exit_criteria'},'Cancelled');results.push({id:row.id,status:'Cancelled'});continue;}
@@ -4707,6 +4826,7 @@ async function processCanvasConnectorJobs(timestamp:string,limit:number){
    workspaceTransaction(()=>{
     state.put('connector',workspaceId,canvasId,keys,{providerId:result.providerId,output:result.output,details:result.details,error:null,
       ...(waiting?{acceptedAt:data.acceptedAt??timestamp,dueAt:new Date(Date.parse(timestamp)+10000).toISOString()}:{dueAt:null,completedAt:timestamp,...(kind==="agent"?{outputSource:"provider"}:{})})},result.status==='accepted'?'Accepted':'Completed');
+    if(!waiting&&kind==='agent')recordCanvasAgentRun(data,"Completed",Date.now()-started,result.output);
     if(!waiting&&!exited){
       if(kind==='agent')writeCanvasAgentOutput(data,result.output,timestamp);
       resumeCanvasRuntimeJob(data,timestamp);
@@ -4727,6 +4847,7 @@ async function processCanvasConnectorJobs(timestamp:string,limit:number){
    if(fallback!==undefined){
     workspaceTransaction(()=>{
       writeCanvasAgentOutput(data,fallback,timestamp);
+      recordCanvasAgentRun(data,"Fallback applied",Date.now()-started,fallback,error instanceof CanvasConnectorError?error.code:"agent_failure");
       state.put('connector',workspaceId,canvasId,keys,{output:fallback,outputSource:"fallback",error:detail,attempts,completedAt:timestamp,dueAt:null},'Completed');
       db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(uid('evt'),canvasId,kind,userId,'agent_fallback',timestamp,JSON.stringify({
         workspaceId,canvasRunId:data.runId,nodeId,jobId:row.id,reason:error instanceof CanvasConnectorError?error.code:"agent_failure",outputSource:"fallback",frequencyCounted:false,
@@ -4736,6 +4857,7 @@ async function processCanvasConnectorJobs(timestamp:string,limit:number){
     results.push({id:row.id,status:'Fallback applied'});continue;
    }
    state.put('connector',workspaceId,canvasId,keys,{error:detail+fallbackError,attempts,retryable,...(retry?{dueAt:new Date(Date.parse(timestamp)+1000*2**attempts).toISOString()}:{failedAt:timestamp})},retry?'Pending':'Failed');results.push({id:row.id,status:retry?'Retry scheduled':'Failed',error:detail+fallbackError});
+   if(!retry&&kind==="agent")recordCanvasAgentRun(data,"Failed",Date.now()-started,undefined,error instanceof CanvasConnectorError?error.code:"agent_failure");
    if(!retry){db().prepare('INSERT INTO message_events VALUES(?,?,?,?,?,?,?)').run(uid('evt'),canvasId,kind,userId,'failed',timestamp,JSON.stringify({workspaceId,canvasRunId:data.runId,nodeId,jobId:row.id,error:detail,delivered:false,simulated:false}));resumeCanvasRuntimeJob(data,timestamp,true,'The connector failed without a valid output.');}
   }
  }
@@ -5693,13 +5815,26 @@ export function approvalFingerprint(entity: "campaign" | "canvas", id: string) {
   const snapshot = entity === "campaign" ? (() => { const c = record as CampaignRecord; return { name: c.name, subject: c.subject, body: c.body, audience: c.audience, conversion: c.conversion, schedule: c.schedule, channel: c.channel, config: c.config }; })() : { name: record.name, data: (record as ResourceRecord).data };
   return createHash("sha256").update(JSON.stringify(canonical(snapshot))).digest("hex");
 }
-function assertWorkspaceApproval(entity: "campaign" | "canvas", id: string) {
-  const settings = listResources("approval-workflow")[0]?.data;
-  if (!settings?.[entity === "campaign" ? "campaignApproval" : "canvasApproval"]) return;
-  if (entity === "campaign" && getCampaign(id)?.channel === "api") return;
+export function messageApprovalContext(entity: ApprovalEntity, id: string) {
+  const record = entity === "campaign" ? getCampaign(id) : canvasResource(id);
+  if (!record) return null;
+  const data = "config" in record ? record.config : record.data;
+  const workspaceId = String(data.workspaceId ?? "local");
+  const teamIds = Array.isArray(data.teamIds) ? data.teamIds.filter((id): id is string => typeof id === "string") : [];
+  const settings = listResources("approval-workflow").find(row => String(row.data.workspaceId ?? "local") === workspaceId)?.data;
+  const exempt = entity === "campaign" && "channel" in record && ["api", "transactional"].includes(record.channel);
+  const required = !exempt && settings?.[entity === "campaign" ? "campaignApproval" : "canvasApproval"] === true;
   const fingerprint = approvalFingerprint(entity, id);
-  const approved = listResources("approval-requests").some(row => row.status === "Approved" && row.data.entity === entity && row.data.entityId === id && row.data.fingerprint === fingerprint);
-  if (!approved) throw new Error("Approval is required for the current version. Request review from Approval Workflow before launching.");
+  const current = listResources("approval-requests").find(row => row.data.entity === entity &&
+    row.data.entityId === id && row.data.fingerprint === fingerprint && row.data.sections !== undefined);
+  return {required, workspaceId, teamIds, name: record.name, fingerprint, current};
+}
+
+function assertWorkspaceApproval(entity: ApprovalEntity, id: string) {
+  const context = messageApprovalContext(entity, id);
+  if (!context?.required) return;
+  if (!context.current || approvalStatus(entity, objectValue(context.current.data.sections) as SectionDecisions) !== "Approved")
+    throw new Error("Approve every section of the current version in Summary before launching.");
 }
 
 function workspaceRateLimited(timestamp:string,pending=0,workspaceId='local') {

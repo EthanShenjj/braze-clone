@@ -14,7 +14,7 @@ const resourceScope = (row: ResourceRecord) => String(row.data.workspaceId ?? "l
 import { nativePushCapabilities } from "./native-push";
 
 export function workspaceSnapshot(module: string, params: URLSearchParams) {
-  const workspaceId = params.get("workspaceId") ?? "local";
+  const workspaceId = params.get("workspaceId") ?? params.get("workspace") ?? "local";
   if (module === "delivery-metadata") {
     const blocked = new Set(listResources("event-blocklist").filter(row => row.status === "Blocked").map(row => row.name));
     const events = new Map<string, Record<string, string>>();
@@ -77,7 +77,12 @@ export function workspaceSnapshot(module: string, params: URLSearchParams) {
     return { data: workspaceEventRows(10000,scope).filter(row => !params.get("user") || String(row.user_id).includes(params.get("user")!)), userEvents: listResources("user-events").filter(r=>String(r.data.workspaceId??"local")===scope), audit: workspaceAudit(500).filter(r=>String(JSON.parse(r.detail_json).workspaceId??"local")===scope) }; }
   if (module === "usage") return { usage: workspaceUsage(), plan: "Local workspace", externalBilling: false };
   if (module === "performance") return workspacePerformanceOverview(workspaceId, params);
-  if (module === "approvals") return { settings: listResources("approval-workflow")[0] ?? null, requests: listResources("approval-requests"), campaigns: listCampaigns({ limit: 1000, status: "All" }).data, canvases: listCanvases() };
+  if (module === "approvals") {
+    const campaigns=listCampaigns({limit:1000,status:"All",workspaceId}).data, canvases=listCanvases(workspaceId);
+    const ids=new Set([...campaigns,...canvases].map(row=>row.id));
+    return {settings:listResources("approval-workflow").find(row=>String(row.data.workspaceId??"local")===workspaceId)??null,
+      requests:listResources("approval-requests").filter(row=>ids.has(String(row.data.entityId))), campaigns,canvases};
+  }
   if (module === "diagnostics") {
     const page = queryWorkspaceMessageEvents(workspaceId, params);
     return { ...page, issues: page.data.filter(row => ["failed", "unreachable", "suppressed", "deferred", "frequency_capped"].includes(String(row.event_type))), credentials: { ...nativePushCapabilities(workspaceId), ai: Boolean(process.env.WORKSPACE_AI_ENDPOINT && process.env.WORKSPACE_AI_API_KEY) } };
@@ -104,6 +109,7 @@ export async function workspaceAction(module: string, input: Record<string, unkn
     }
     if (["approve", "reject"].includes(action)) {
       const request = requireResource(input.id, "approval-requests");
+      if (request.data.sections !== undefined) throw new WorkspaceValidationError("Review each section from the message Summary.");
       if (request.status !== "Pending") throw new WorkspaceValidationError("This request has already been reviewed.");
       const currentHash = approvalFingerprint(request.data.entity as "canvas" | "campaign", String(request.data.entityId));
       if (currentHash !== request.data.fingerprint) throw new WorkspaceValidationError("The content changed after this request. Request a new review.");

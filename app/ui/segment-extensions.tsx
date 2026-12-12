@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { newExtensionCondition, type SegmentExtensionCondition, type SegmentExtensionDefinition } from "@/lib/segment-extension-model";
 import { Card, Empty, FormField, Notice, WorkspacePage, requestJson, styles } from "./workspace-kit";
 
+import { DataPlatformPanel } from "./data-platform-panel";
+
 type Extension = {
   id: string; name: string; updatedAt: string; definition: SegmentExtensionDefinition | null; status: string;
   lastRefreshAt: string | null; nextRefreshAt: string | null; members: number; version: number; error: string;
@@ -13,6 +15,8 @@ const newDefinition = (): SegmentExtensionDefinition => ({ baseSegmentId: "", da
 const date = (at: string | null) => at ? new Date(at).toLocaleString() : "—";
 
 export default function SegmentExtensions({ workspaceId }: { workspaceId: string }) {
+  const [createOpen,setCreateOpen]=useState(false);
+  const [sqlCreate,setSqlCreate]=useState<{mode:"full"|"incremental";id:number}>();
   const [snapshot,setSnapshot]=useState<Snapshot>();
   const [selected,setSelected]=useState<Extension|null>(null);
   const [editing,setEditing]=useState(false);
@@ -51,7 +55,16 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
   };
   const save=(event:FormEvent)=>{event.preventDefault();void action("save");};
   return <WorkspacePage title="Segment Extensions" description="Build an audience from historical activity and publish a reusable member snapshot."
-    actions={<button type="button" className="primary" onClick={()=>open(null)} disabled={busy}>Create extension</button>}>
+    actions={<div>
+      <button type="button" className="primary" aria-expanded={createOpen} onClick={()=>setCreateOpen(value=>!value)} disabled={busy}>Create extension</button>
+      {createOpen&&<div className={styles.toolbar} aria-label="Extension type">
+        <button type="button" className="secondary" onClick={()=>{setCreateOpen(false);open(null);}}>Behavior filters</button>
+        {(["full","incremental"] as const).map(mode=><button type="button" className="secondary" key={mode}
+          onClick={()=>{setCreateOpen(false);setEditing(false);setSqlCreate({mode,id:Date.now()});document.getElementById("sql-extension-configurations")?.scrollIntoView({block:"nearest"});}}>
+          {mode==="full"?"SQL full refresh":"SQL incremental refresh"}
+        </button>)}
+      </div>}
+    </div>}>
     {error&&<Notice error>{error}</Notice>}
     {editing&&<Card title={selected?"Edit extension":"New extension"}>
       <form className={styles.form} onSubmit={save}>
@@ -103,5 +116,6 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
           </td></tr>)}</tbody>
       </table></div>:<Empty>{snapshot?"No Segment Extensions yet.":"Loading Segment Extensions…"}</Empty>}
     </Card>
+    <div id="sql-extension-configurations"><DataPlatformPanel workspaceId={workspaceId} kind="extension" create={sqlCreate}/></div>
   </WorkspacePage>;
 }

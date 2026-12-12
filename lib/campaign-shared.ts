@@ -2,6 +2,12 @@ import {findCampaignInteraction} from './tag-interactions.ts';
 import {audienceOperators,audienceComparisonIssues,compareAudienceValue,type AudienceOperator,type AudienceTimeUnit} from './audience-rule-model.ts';
 import {campaignAudienceFieldKind} from './campaign-audience-model.ts';
 export type MessageDraft = { id?: string; name?: string; channel: string; subject?: string; body?: string; schedule?: string; status?: string; audience?: string; config?: Record<string, unknown> };
+export function messageAssistScope(draft: Pick<MessageDraft, "id" | "config">) {
+  return {
+    workspaceId: String(draft.config?.workspaceId ?? "local"),
+    ...(draft.id?.startsWith("cmp_") ? { campaignId: draft.id } : {}),
+  };
+}
 export type MessageVariant = { id: string; name: string; subject?: string; body?: string; config?: Record<string, unknown>; [key: string]: unknown };
 export const variantLimit = 8;
 export const multichannelChannels = { Email: "email", "Push notification": "push", "Content Card": "content", "SMS/MMS/RCS": "sms", Webhook: "webhook", WhatsApp: "whatsapp", LINE: "line", KakaoTalk: "kakao" } as const;

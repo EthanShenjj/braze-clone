@@ -93,6 +93,14 @@ function reportLocalInstant(day: string, time: string, formatter: Intl.DateTimeF
   return candidates.filter(candidate => candidate.local > target).sort((a, b) => a.local - b.local)[0].instant;
 }
 
+export function engagementLocalInstant(value: string, timeZone: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(value))
+    throw new Error("Choose a valid local date and time.");
+  const [day,time] = value.split("T");
+  reportDate(day);
+  return new Date(reportLocalInstant(day,time,timeZoneFormatter(timeZone)));
+}
+
 export function nextEngagementRun(config: EngagementScheduleInput, after: Date) {
   const formatter = timeZoneFormatter(config.timeZone);
   const currentDay = reportDate(utcDate(wallTime(after.getTime(), formatter)));

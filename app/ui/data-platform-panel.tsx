@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Download, Plus, RefreshCw } from "lucide-react";
 import type { DataPlatformConfig, DataPlatformKind } from "@/lib/data-platform/model";
 import type { QueryResults } from "@/lib/data-platform/service";
@@ -92,13 +92,13 @@ function payload(kind: DataPlatformKind, form: Form) {
 
 function timestamp(value?: string | null) { return value ? new Date(value).toLocaleString() : "—"; }
 
-export function DataPlatformPanel({ workspaceId, kind }: {workspaceId: string; kind: DataPlatformKind}) {
+export function DataPlatformPanel({ workspaceId, kind, create }: {workspaceId: string; kind: DataPlatformKind; create?: { mode: "full" | "incremental"; id: number }}) {
   return <WorkspaceFeatureSignIn workspaceId={workspaceId} requiredScope="data.read">
-    <DataWorkspace key={`${workspaceId}:${kind}`} workspaceId={workspaceId} kind={kind}/>
+    <DataWorkspace key={`${workspaceId}:${kind}`} workspaceId={workspaceId} kind={kind} create={create}/>
   </WorkspaceFeatureSignIn>;
 }
 
-function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPlatformKind}) {
+function DataWorkspace({ workspaceId, kind, create }: {workspaceId: string; kind: DataPlatformKind; create?: { mode: "full" | "incremental"; id: number }}) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -106,6 +106,8 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState(() => emptyForm(kind));
   const [result, setResult] = useState<{ data: QueryResults; runId?: string } | null>(null);
+  const formRevision=useRef(0);
+  const [membership,setMembership]=useState<{current:number;added:number;removed:number|null;projected:number|null;rows:number;more:boolean}>();
   const [resultPage, setResultPage] = useState(0);
   const endpoint = `/api/data-platform/${kind}`;
   const href = (extra: Record<string, string> = {}) => `${endpoint}?${new URLSearchParams({workspaceId, ...extra})}`;
@@ -130,20 +132,35 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
   const info = information[kind];
   const job = snapshot?.data.find(row => row.id === editing);
   const mayWrite = Boolean(snapshot?.canWrite && (!["currents", "sharing"].includes(kind) || snapshot.canUsePii));
-  const change = <K extends keyof Form,>(key: K, value: Form[K]) => setForm(prev => ({ ...prev, [key]: value }));
+  const change = <K extends keyof Form,>(key: K, value: Form[K]) => { formRevision.current++; setMembership(undefined); setForm(prev => ({ ...prev, [key]: value })); };
   const open = (next?: Job) => {
+    formRevision.current++;
     setEditing(next?.id ?? "new");
     setForm(next ? formFor(kind, next) : emptyForm(kind));
-    setError(""); setMessage(""); setResult(null);
+    setError(""); setMessage(""); setResult(null); setMembership(undefined);
   };
+
+  useEffect(() => {
+    if (!create || !mayWrite) return;
+    formRevision.current++;
+    setEditing("new");
+    setForm({ ...emptyForm(kind), mode: create.mode });
+    setMembership(undefined);
+    setMessage("");
+    setError("");
+    document.getElementById("sql-extension-configurations")?.scrollIntoView({ block: "nearest" });
+  }, [create, mayWrite, kind]);
 
   async function send(action: string, row?: Job, extra: Record<string, unknown> = {}) {
     setError(""); setMessage(""); setPending(true);
+    if (action === "preview") setMembership(undefined);
+    const revision=formRevision.current;
     try {
-      const reply = await requestJson<{ id?: string; result?: QueryResults; run?: Run; verified?: boolean }>(endpoint, {
+      const reply = await requestJson<{ id?: string; result?: QueryResults; run?: Run; verified?: boolean; membership?: typeof membership }>(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workspaceId, action, ...(row ? { id: row.id, version: row.version } : {}), ...extra }),
       });
+      if (reply.membership && formRevision.current===revision) setMembership(reply.membership);
       if (reply.result) { setResultPage(0); setResult({ data: reply.result, runId: reply.run?.id }); }
       if (action === "save" && reply.id) { setEditing(reply.id); setMessage("Configuration saved."); }
       else if (action === "test") setMessage(reply.verified ? "Snowflake verified the connection and configuration." : "S3 destination is configured. The first upload verifies access.");
@@ -163,7 +180,7 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
       const config = payload(kind, form);
       const fromSaved = action !== "save" && job && kind === "query" &&
         job.config.kind === "query" && job.config.sql === form.sql && job.config.pii === form.pii;
-      const context = action === "save" || fromSaved ? job : undefined;
+      const context = action === "save" || fromSaved || kind === "extension" && action === "preview" ? job : undefined;
       void send(action, context, { name: form.name, config, active: form.active, intervalMinutes: form.intervalMinutes });
     } catch {
       setError("Column mapping must be valid JSON.");
@@ -201,7 +218,7 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
 
   return <Card title={info.title} actions={<div className={styles.rowActions}>
     <button type="button" className="secondary small" aria-label={`Refresh ${info.title}`} onClick={() => void reload()}><RefreshCw size={15}/></button>
-    {(mayWrite || kind === "query" && snapshot) && <button className="primary small" onClick={() => open()}><Plus size={15}/> {kind === "query" ? "New query" : "Add configuration"}</button>}
+    {(mayWrite || kind === "query" && snapshot) && kind !== "extension" && <button className="primary small" onClick={() => open()}><Plus size={15}/> {kind === "query" ? "New query" : "Add configuration"}</button>}
   </div>}>
     <div className={styles.form}>
       <p>{info.description}</p>
@@ -210,12 +227,13 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
       {!snapshot && !error && <Empty>Loading warehouse configuration…</Empty>}
       {snapshot && !snapshot.configured && <Notice>{info.issue} Ask your workspace administrator to configure it on the server.</Notice>}
       {snapshot && snapshot.data.length > 0 && <div className={styles.tableWrap}><table>
-        <thead><tr><th>Name</th><th>Status</th><th>{kind === "query" ? "Saved at" : "Last successful batch"}</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Name</th>{kind === "extension" && <th>Type</th>}<th>Status</th><th>{kind === "query" ? "Saved at" : "Last successful batch"}</th><th>Actions</th></tr></thead>
         <tbody>{snapshot.data.map(row => <tr key={row.id}>
           <td><button className="link-button" onClick={() => open(row)}>{row.name}</button>
             {row.memberCount !== null && <small className={styles.description}>{row.memberCount.toLocaleString()} members</small>}
             {row.shareName && <small className={styles.description}>{row.shareName}</small>}
           </td>
+          {kind === "extension" && row.config.kind === "extension" && <td>{row.config.mode === "full" ? "SQL full refresh" : "SQL incremental refresh"}</td>}
           <td><Badge>{kind === "sharing" ? row.shareState : kind === "query" ? "Saved" : row.status}</Badge>
             {row.error && <small className={styles.description}>{row.error}</small>}
             {row.scheduledAt && <small className={styles.description}>{`Next attempt ${timestamp(row.scheduledAt)}`}</small>}
@@ -224,6 +242,7 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
           <td><div className={styles.rowActions}>{actions(row)}</div></td>
         </tr>)}</tbody>
       </table></div>}
+      {create&&!mayWrite&&snapshot&&<Notice>Data edit permission is required to configure SQL extensions.</Notice>}
       {snapshot && !snapshot.data.length && editing === null && <Empty>{kind === "query" ? "No saved warehouse queries." : "No configurations yet."}</Empty>}
       {snapshot && editing !== null && <form className={styles.form} onSubmit={event => sendForm("save", event)}>
         <div className={styles.cardHeading}><h3>{job ? job.name : kind === "query" ? "New query" : "New configuration"}</h3>
@@ -240,12 +259,19 @@ function DataWorkspace({ workspaceId, kind }: {workspaceId: string; kind: DataPl
         <div className={styles.rowActions}>
           {mayWrite && <button className="primary" disabled={pending} type="submit">Save configuration</button>}
           <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("test")}>Test configuration</button>
+          {kind === "extension" && mayWrite && <button className="secondary" disabled={pending || !snapshot.configured} type="button" onClick={() => sendForm("preview")}>Preview membership</button>}
           {kind === "query" && <>
             <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("preview")}>Preview 50 rows</button>
             <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("execute")}>Run query</button>
           </>}
         </div>
       </form>}
+      {membership && <Notice>
+        Current {membership.current.toLocaleString()} · Add {membership.added.toLocaleString()}
+        {membership.removed !== null && ` · Remove ${membership.removed.toLocaleString()}`}
+        {membership.projected !== null && ` · Estimated ${membership.projected.toLocaleString()} members`}
+        {membership.more && ` · First ${membership.rows.toLocaleString()} changes only. More rows are available.`}
+      </Notice>}
       {result && <><div className={styles.cardHeading}><h3>{result.data.rows.length.toLocaleString()} result rows</h3>
         {result.runId && <a className="secondary small" href={href({ runId: result.runId, format: "csv" })}><Download size={15}/> Download CSV</a>}
       </div>

@@ -1,0 +1,48 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(800px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  border: 1px solid var(--border, #e5e0eb);
+  border-radius: 16px;
+  padding: 24px;
+  color: inherit;
+  background: var(--surface, white);
+}
+.dialog::backdrop { background: rgb(20 13 34 / 50%); }
+.dialog header, .dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dialog h2 { margin: 0; }
+.dialog footer { justify-content: flex-end; margin-top: 16px; }
+.dialog fieldset {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  padding: 0;
+  margin: 12px 0 0;
+  border: 0;
+  min-width: 0;
+}
+.dialog fieldset > :first-child, .dialog fieldset > :nth-child(4), .dialog fieldset > details { grid-column: 1 / -1; }
+.dialog label { display: block; margin: 6px 0; overflow-wrap: anywhere; }
+.dialog label > :is(input:not([type="checkbox"]), select, textarea) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--border, #d8d0df);
+  border-radius: 6px;
+  color: inherit;
+  background: white;
+}
+.dialog textarea { min-height: 66px; }
+.dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.comparison section { overflow-wrap: anywhere; }
+.comparison iframe { width: 100%; height: 146px; border: 1px solid #ddd; }
+.dialog .suggestion { display: flex; align-items: flex-start; gap: 8px; white-space: pre-wrap; }
+.suggestion small { display: block; }
+@media (max-width: 600px) {
+  .dialog { padding: 14px; }
+  .comparison, .dialog fieldset { grid-template-columns: minmax(0, 1fr); }
+}

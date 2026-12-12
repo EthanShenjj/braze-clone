@@ -6,14 +6,14 @@ import { translate, withLocale, type Locale } from "@/lib/i18n";
 import { routeForPage } from "@/lib/navigation";
 import styles from "./email-content-navigation.module.css";
 
-export default function EmailContentNavigation({ locale, active, onNavigate, onClose, onInsert, disabled, linksPanel, languagesPanel }: {
+export default function EmailContentNavigation({ locale, active, onNavigate, onClose, onInsert, disabled, linksPanel, languagesPanel, assistScope }: {
   locale: Locale; active: "content" | "links" | "languages";
   onNavigate: (section: "content" | "links" | "personalization" | "languages") => void;
   onClose: () => void; onInsert: (text: string) => void; disabled?: boolean;
-  linksPanel?: ReactNode; languagesPanel?: ReactNode;
+  assistScope?: Record<string,string>; linksPanel?: ReactNode; languagesPanel?: ReactNode;
 }) {
   const [copyOpen,setCopyOpen]=useState(false),[prompt,setPrompt]=useState(""),[copy,setCopy]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
-  const generate=async()=>{if(busy||!prompt.trim())return;setBusy(true);setError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({channel:"banner",prompt:`Write copy for an email text block. ${prompt}`})});const result=await response.json();if(!response.ok)throw Error(result.error??"Copy could not be generated.");if(typeof result.text!=="string"||!result.text.trim())throw Error("The service returned no copy.");setCopy(result.text);}catch(error){setError(error instanceof Error?error.message:"Copy could not be generated.");}finally{setBusy(false);}};
+  const generate=async()=>{if(busy||!prompt.trim())return;setBusy(true);setError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...assistScope,channel:"banner",prompt:`Write copy for an email text block. ${prompt}`})});const result=await response.json();if(!response.ok)throw Error(result.error??"Copy could not be generated.");if(typeof result.text!=="string"||!result.text.trim())throw Error("The service returned no copy.");setCopy(result.text);}catch(error){setError(error instanceof Error?error.message:"Copy could not be generated.");}finally{setBusy(false);}};
   return <>
     <nav className={styles.navigation} aria-label="Content navigation">
       <div className={styles.title}>{translate(locale,"CONTENT")}<button aria-label={translate(locale,"Back to campaign")} onClick={onClose}><ChevronLeft size={15}/></button></div>

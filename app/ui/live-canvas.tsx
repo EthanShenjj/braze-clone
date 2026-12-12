@@ -12,7 +12,9 @@ import { formatDate, formatNumber, normalizeLocale, type Locale } from "@/lib/i1
 import { registerUnsavedNavigation } from "@/lib/unsaved-navigation";
 import { browserCanvasMode, getBrowserCanvas, saveBrowserGraph } from "@/lib/canvas-browser-store";
 import styles from "./flow-canvas.module.css";
-import {canvasMessageConfigs} from "@/lib/canvas-message-channels";
+import { CanvasStepPriority } from "./canvas-step-priority";
+import {canvasMessageConfigs, canvasMessageStepConfig} from "@/lib/canvas-message-channels";
+import { Modal, Notice, requestJson, styles as workspaceStyles } from "./workspace-kit";
 import CanvasMessageStepEditor from "./canvas-message-step-editor";
 import CanvasStepEditor from './canvas-step-editor';
 import CanvasChannelEditor from './canvas-channel-editor';
@@ -73,8 +75,8 @@ function arrangeLegacyGraph(graph: CanvasGraph): CanvasGraph {
   return { ...graph, nodes: graph.nodes.map(node => node.kind === "entry" ? node : { ...node, x: 650, y: 725 + steps.indexOf(node) * 170 }) };
 }
 
-type LiveCanvasProps={canvasId:string;canvasName:string;workspaceId?:string;onBack:()=>void;locale?:Locale;notify:(message:string)=>void;embedded?:boolean;wizard?:CanvasWizardConfig;saveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>;onSaved?:(graph:CanvasGraph,updatedAt:string)=>void;onGraphChange?:(graph:CanvasGraph,dirty:boolean)=>void;revision?:string|null;detailsExpanded?:boolean;onToggleDetails?:()=>void;onSave?:()=>void;onContinue?:()=>void;onBeforeTest?:()=>Promise<boolean>;metadataDirty?:boolean;changeBrief?:(value:CanvasWizardConfig['brief'])=>void;parentSaving?:boolean};
-export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWorkspaceId,onBack,locale:localeValue="en",notify,embedded=false,wizard=defaultCanvasWizard,saveRef,onSaved,onGraphChange,revision,detailsExpanded=false,onToggleDetails,onSave,onContinue,onBeforeTest,metadataDirty=false,changeBrief,parentSaving=false}:LiveCanvasProps) {
+type LiveCanvasProps={templateGraph?:CanvasGraph; saveTemplateGraph?:(graph:CanvasGraph)=>Promise<boolean>;canvasId:string;canvasName:string;workspaceId?:string;onBack:()=>void;locale?:Locale;notify:(message:string)=>void;embedded?:boolean;wizard?:CanvasWizardConfig;saveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>;onSaved?:(graph:CanvasGraph,updatedAt:string)=>void;onGraphChange?:(graph:CanvasGraph,dirty:boolean)=>void;revision?:string|null;detailsExpanded?:boolean;onToggleDetails?:()=>void;onSave?:()=>void;onContinue?:()=>void;onBeforeTest?:()=>Promise<boolean>;metadataDirty?:boolean;changeBrief?:(value:CanvasWizardConfig['brief'])=>void;parentSaving?:boolean};
+export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,canvasName,workspaceId:requestedWorkspaceId,onBack,locale:localeValue="en",notify,embedded=false,wizard=defaultCanvasWizard,saveRef,onSaved,onGraphChange,revision,detailsExpanded=false,onToggleDetails,onSave,onContinue,onBeforeTest,metadataDirty=false,changeBrief,parentSaving=false}:LiveCanvasProps) {
   const locale = normalizeLocale(localeValue);
   const [contentAnalyticsNode,setContentAnalyticsNode]=useState<string|null>(null);
   const [history, setHistory] = useState<CanvasGraph[]>([{nodes:[],edges:[]}]);
@@ -85,6 +87,7 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
   const workspaceId=requestedWorkspaceId||new URLSearchParams(typeof window==='undefined'?'':window.location.search).get('workspace')||new URLSearchParams(typeof window==='undefined'?'':window.location.search).get('workspaceId')||'local';
   useEffect(() => { if(revision) setUpdatedAt(revision); }, [revision]);
   const [savedGraph, setSavedGraph] = useState(() => JSON.stringify({nodes:[],edges:[]}));
+  const [priorityOpen, setPriorityOpen] = useState(false);
   const [selected, setSelected] = useState("email");
   const [zoom, setZoom] = useState(1);
   const [simple,setSimple]=useState(false);
@@ -134,6 +137,13 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
   useEffect(() => {
     const controller = new AbortController();
     setLoaded(false);setError('');setBrowserDraft(false);setActiveVariantId(null);
+    if (templateGraph) {
+      const arranged = arrangeLegacyGraph(templateGraph);
+      setBrowserDraft(true);
+      setHistory([arranged]); setCursor(0); setSavedGraph(JSON.stringify(arranged));
+      setSelected(arranged.nodes[0]?.id ?? ""); setLoaded(true);
+      return () => controller.abort();
+    }
     const local = browserCanvasMode ? getBrowserCanvas(canvasId,workspaceId) : null;
     if (local) {
       setBrowserDraft(true);
@@ -159,7 +169,7 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
       setLoaded(true);
     }).catch(() => { if (!controller.signal.aborted) setError("Could not load the saved Canvas draft."); });
     return () => controller.abort();
-  }, [canvasId,workspaceId]);
+  }, [canvasId,workspaceId,templateGraph]);
   useEffect(() => {
     const controller = new AbortController();
     void fetch(`/api/subscription-groups?status=Active&workspaceId=${encodeURIComponent(workspaceId)}`, { signal: controller.signal }).then(response => response.json()).then(result => setSubscriptionGroups(result.data ?? [])).catch(() => {});
@@ -259,6 +269,11 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
 
   const save = async (graphToSave: CanvasGraph = graph) => {
     if(!loaded){setError('Wait for the saved Canvas to load.');return false;}
+    if (saveTemplateGraph) {
+      if (!await saveTemplateGraph(graphToSave)) return false;
+      setSavedGraph(JSON.stringify(graphToSave));
+      return true;
+    }
     if(fingerprint(graphToSave)===savedFingerprint(savedGraph))return true;
     setWorking(true); setError("");
     try {
@@ -286,6 +301,33 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
       notify(`Canvas activated: ${run.entered} users entered. Inspect execution history for message outcomes.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Canvas run failed."); }
     finally { setWorking(false); }
+  };
+
+  const [copyMessage,setCopyMessage]=useState<{node:CanvasNode;revision:string;name:string;channel:string;fields:string[]}>();
+  const [copyBusy,setCopyBusy]=useState(false);
+  const [copyError,setCopyError]=useState("");
+
+  const requestIndependent = async (node: CanvasNode, revision?: string) => {
+    setCopyBusy(true);
+    setCopyError("");
+    try {
+      const result = await requestJson<{revision?:string;name?:string;channel?:string;fields?:string[];config?:CanvasNode["config"]}>(
+        "/api/canvases/" + encodeURIComponent(canvasId) + "/independent-message", {
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({workspaceId,nodeId:node.id,action:revision?"copy":"preview",revision}),
+        });
+      if (result.config) {
+        const next = {...graph,nodes:graph.nodes.map(row=>row.id===node.id?{...row,config:result.config}:row)};
+        if (!await save(next)) throw new Error("Could not save the independent message.");
+        commit(next);
+        setCopyMessage(undefined);
+        setInspectorOpen(false);
+        setMessageEditorId(node.id);
+      } else if (result.revision) {
+        setCopyMessage({node,revision:result.revision,name:result.name??node.label,channel:result.channel??"",fields:result.fields??[]});
+      }
+    } catch(error) {setCopyError(error instanceof Error?error.message:"Could not convert the message.");}
+    finally {setCopyBusy(false);}
   };
 
   const openFullEditor = async (node: CanvasNode) => {
@@ -406,7 +448,8 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
           </div>
           {stepNodes.length === 0 && <button className={styles.firstAddStep} onClick={() => { setLinkFrom(graph.nodes.find(node => node.kind === "entry")?.id ?? null); setAdding(true); }}><Plus size={19}/> Add Step</button>}
           <svg className={styles.edges} width="1500" height={worldHeight} aria-hidden="true">{visible.edges.filter(([from])=>from===graph.nodes.find(node=>node.kind==='entry')?.id).map(([from,to])=>{const target=visible.nodes.find(node=>node.id===to);return target?<line key={`${from}-${to}`} x1="750" y1={entryOpen ? 625 : 297} x2={target.x+100} y2={target.y}/>:null;})}{visible.edges.filter(([from]) => from !== "entry").map(([from, to]) => { const start = visible.nodes.find(node => node.id === from); const end = visible.nodes.find(node => node.id === to); const index = start?.kind === "branch" ? visible.edges.filter(edge => edge[0] === from).findIndex(edge => edge[1] === to) : -1; return start && end ? <g key={`${from}-${to}`}><line x1={start.x + 100} y1={start.y + (simple?62:100)} x2={end.x + 100} y2={end.y}/>{index >= 0 && <text x={(start.x + end.x) / 2 + 100} y={(start.y + end.y + 100) / 2 - 8}>{index === 0 ? "Yes" : "No"}</text>}</g> : null; })}</svg>
-          {stepNodes.map(node => { const component = componentByKind.get(node.kind); const Icon = component?.icon ?? Mail; const outgoing = graph.edges.filter(([from]) => from === node.id).length; return <div className={styles.nodeWrap} style={{ left: node.x, top: node.y }} key={node.id}><button className={`${styles.flowNode} ${selected === node.id && inspectorOpen ? styles.nodeSelected : ""} ${linkFrom === node.id ? styles.nodeLinkSource : ""}`} onPointerDown={event => pointerDown(node.id, event)} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onClick={() => selectNode(node.id)}><span className={`${styles.nodeIcon} ${styles[component?.tone ?? "green"]}`}><Icon size={20}/></span><span><small>{component?.label ?? node.kind}</small><strong>{node.label}</strong>{canvasStepSummary(node)&&<em className={styles.stepSummary}>{canvasStepSummary(node)}</em>}</span><Settings2 size={17}/></button><button className={styles.nodeSettings} aria-label={`Step actions for ${node.label}`} onClick={()=>{setSelected(node.id);setStepMenuId(stepMenuId===node.id?null:node.id);}}><Settings2 size={17}/></button>{stepMenuId===node.id&&<div className={styles.stepMenu}><button onClick={()=>{setStepMenuId(null);selectNode(node.id);}}>Edit</button>{node.kind==='optimizer'&&!browserDraft&&<button type="button" onClick={()=>{setStepMenuId(null);setContentAnalyticsNode(node.id);}}>Content Analytics</button>}{!browserDraft&&['context','update','message','optimizer'].includes(node.kind)&&<CanvasContentDiagnostics canvasId={canvasId} workspaceId={workspaceId} nodeId={node.id}/>}<button onClick={()=>{copy();setStepMenuId(null);}}>Copy step</button><button onClick={()=>{remove();setStepMenuId(null);}}>Delete step</button></div>}{canvasMaxRoutes(node)>1&&<div className={styles.pathPorts}>{(node.kind==='branch'?[{id:'yes',name:'Yes'},{id:'no',name:'No'}]:canvasPaths(node)).map((path,index)=><button key={path.id} aria-label={`Connect ${path.name} from ${node.label}`} onClick={()=>{setLinkFrom(node.id);linkRouteIndex.current=index;setAdding(true);setInspectorOpen(false);}}>{path.name}<Plus size={13}/></button>)}</div>}{outgoing < canvasMaxRoutes(node) && canvasMaxRoutes(node)===1 && <button className={styles.nodeAddStep} aria-label={`Add step after ${node.label}`} onClick={() => { setSelected(node.id); setLinkFrom(node.id); setAdding(true); setInspectorOpen(false); }}><Plus size={17}/></button>}</div>; })}
+          {stepNodes.map(node => { const component = componentByKind.get(node.kind); const Icon = component?.icon ?? Mail; const outgoing = graph.edges.filter(([from]) => from === node.id).length; return <div className={styles.nodeWrap} style={{ left: node.x, top: node.y }} key={node.id}><button className={`${styles.flowNode} ${selected === node.id && inspectorOpen ? styles.nodeSelected : ""} ${linkFrom === node.id ? styles.nodeLinkSource : ""}`} onPointerDown={event => pointerDown(node.id, event)} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onClick={() => selectNode(node.id)}><span className={`${styles.nodeIcon} ${styles[component?.tone ?? "green"]}`}><Icon size={20}/></span><span><small>{component?.label ?? node.kind}</small><strong>{node.label}</strong>{canvasMessageConfigs(node.config).length > 1 && <em className={styles.stepSummary}>{canvasMessageConfigs(node.config).map(channel=>channel.channel).join(" · ")}</em>}
+          {canvasStepSummary(node)&&<em className={styles.stepSummary}>{canvasStepSummary(node)}</em>}</span><Settings2 size={17}/></button><button className={styles.nodeSettings} aria-label={`Step actions for ${node.label}`} onClick={()=>{setSelected(node.id);setStepMenuId(stepMenuId===node.id?null:node.id);}}><Settings2 size={17}/></button>{stepMenuId===node.id&&<div className={styles.stepMenu}><button onClick={()=>{setStepMenuId(null);selectNode(node.id);}}>Edit</button>{node.kind==='optimizer'&&!browserDraft&&<button type="button" onClick={()=>{setStepMenuId(null);setContentAnalyticsNode(node.id);}}>Content Analytics</button>}{!browserDraft&&['context','update','message','optimizer'].includes(node.kind)&&<CanvasContentDiagnostics canvasId={canvasId} workspaceId={workspaceId} nodeId={node.id}/>}<button onClick={()=>{copy();setStepMenuId(null);}}>Copy step</button><button onClick={()=>{remove();setStepMenuId(null);}}>Delete step</button></div>}{canvasMaxRoutes(node)>1&&<div className={styles.pathPorts}>{(node.kind==='branch'?[{id:'yes',name:'Yes'},{id:'no',name:'No'}]:canvasPaths(node)).map((path,index)=><button key={path.id} aria-label={`Connect ${path.name} from ${node.label}`} onClick={()=>{setLinkFrom(node.id);linkRouteIndex.current=index;setAdding(true);setInspectorOpen(false);}}>{path.name}<Plus size={13}/></button>)}</div>}{outgoing < canvasMaxRoutes(node) && canvasMaxRoutes(node)===1 && <button className={styles.nodeAddStep} aria-label={`Add step after ${node.label}`} onClick={() => { setSelected(node.id); setLinkFrom(node.id); setAdding(true); setInspectorOpen(false); }}><Plus size={17}/></button>}</div>; })}
         </div></div>
         {linkFrom && <div className={styles.connectHint}>Select a destination step or choose a component to add.</div>}
       </div>
@@ -415,7 +458,7 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
         <div className={styles.inspectorBody}>
           <label>Step name<input value={selectedNode.label} onChange={event => changeNode(selected, { label: event.target.value })}/></label>
           {selectedNode.kind === "delay" && <label>Delay (hours)<input type="number" min="1" value={selectedNode.config?.durationHours ?? 24} onChange={event => changeConfig(selected, { durationHours: Number(event.target.value) })}/></label>}
-          {selectedNode.kind === "message" && <><label>Channel<select disabled={Boolean(selectedNode.config?.linkedCampaignId)||canvasMessageConfigs(selectedNode.config).length>1} value={selectedNode.config?.channel ?? "email"} onChange={event => { changeConfig(selected, { channel: event.target.value, subscriptionGroupId: undefined }); if (["sms", "whatsapp"].includes(event.target.value)) { setMessageEditorId(selected); setInspectorOpen(false); } }}><option value="email">Email</option><option value="push">Push notification</option><option value="sms">SMS</option><option value="whatsapp">WhatsApp</option><option value="iam">In-app message</option></select></label>{["email", "sms", "whatsapp"].includes(selectedNode.config?.channel ?? "email") && <label>Subscription group<select disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={String(selectedNode.config?.subscriptionGroupId ?? "")} onChange={event => changeConfig(selected, { subscriptionGroupId: event.target.value || undefined })}><option value="">{selectedNode.config?.channel === "sms" ? "Select a group" : "No group filter"}</option>{subscriptionGroups.filter(group => group.channel === (selectedNode.config?.channel === "sms" ? "SMS" : selectedNode.config?.channel === "whatsapp" ? "WhatsApp" : "Email")).map(group => <option value={group.id} key={group.id}>{group.name}</option>)}</select></label>}<label>Subject<input disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={selectedNode.config?.subject ?? ""} onChange={event => changeConfig(selected, { subject: event.target.value })}/></label><label>Message<textarea disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={selectedNode.config?.message ?? ""} onChange={event => changeConfig(selected, { message: event.target.value })}/></label>{["sms", "whatsapp"].includes(selectedNode.config?.channel ?? "") && !selectedNode.config?.linkedCampaignId && <button onClick={() => { setMessageEditorId(selected); setInspectorOpen(false); }}>Edit {selectedNode.config?.channel === "whatsapp" ? "WhatsApp" : "SMS"} message</button>}<button onClick={() => void openFullEditor(selectedNode)}><ExternalLink size={15}/> Open in full editor</button>{selectedNode.config?.linkedCampaignId && <button onClick={() => changeConfig(selected, { linkedCampaignId: undefined })}>Unlink campaign</button>}</>}
+          {selectedNode.kind === "message" && <><label>Channel<select disabled={Boolean(selectedNode.config?.linkedCampaignId)||canvasMessageConfigs(selectedNode.config).length>1} value={selectedNode.config?.channel ?? "email"} onChange={event => { changeConfig(selected, { channel: event.target.value, subscriptionGroupId: undefined }); if (["sms", "whatsapp"].includes(event.target.value)) { setMessageEditorId(selected); setInspectorOpen(false); } }}><option value="email">Email</option><option value="push">Push notification</option><option value="sms">SMS</option><option value="whatsapp">WhatsApp</option><option value="iam">In-app message</option></select></label>{["email", "sms", "whatsapp"].includes(selectedNode.config?.channel ?? "email") && <label>Subscription group<select disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={String(selectedNode.config?.subscriptionGroupId ?? "")} onChange={event => changeConfig(selected, { subscriptionGroupId: event.target.value || undefined })}><option value="">{selectedNode.config?.channel === "sms" ? "Select a group" : "No group filter"}</option>{subscriptionGroups.filter(group => group.channel === (selectedNode.config?.channel === "sms" ? "SMS" : selectedNode.config?.channel === "whatsapp" ? "WhatsApp" : "Email")).map(group => <option value={group.id} key={group.id}>{group.name}</option>)}</select></label>}<label>Subject<input disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={selectedNode.config?.subject ?? ""} onChange={event => changeConfig(selected, { subject: event.target.value })}/></label><label>Message<textarea disabled={Boolean(selectedNode.config?.linkedCampaignId)} value={selectedNode.config?.message ?? ""} onChange={event => changeConfig(selected, { message: event.target.value })}/></label>{["sms", "whatsapp"].includes(selectedNode.config?.channel ?? "") && !selectedNode.config?.linkedCampaignId && <button onClick={() => { setMessageEditorId(selected); setInspectorOpen(false); }}>Edit {selectedNode.config?.channel === "whatsapp" ? "WhatsApp" : "SMS"} message</button>}<button onClick={() => void openFullEditor(selectedNode)}><ExternalLink size={15}/> Open in full editor</button>{selectedNode.config?.linkedCampaignId && <button disabled={copyBusy} onClick={() => void requestIndependent(selectedNode)}>Convert to independent message</button>}</>}
           {selectedNode.kind === "branch" && <><label>Attribute<select value={selectedNode.config?.attribute ?? "country"} onChange={event => changeConfig(selected, { attribute: event.target.value })}><option value="country">Country</option><option value="lifecycle">Lifecycle</option><option value="subscribed">Subscribed</option></select></label><label>Equals<input value={selectedNode.config?.value ?? ""} onChange={event => changeConfig(selected, { value: event.target.value })}/></label><small>Yes → {graph.nodes.find(node => node.id === branchRoutes[0]?.[1])?.label ?? "Connect a step"}</small><small>No → {graph.nodes.find(node => node.id === branchRoutes[1]?.[1])?.label ?? "Connect a step"}</small><button disabled={branchRoutes.length !== 2} onClick={() => swapBranchRoutes(selectedNode.id)}>Swap Yes / No routes</button></>}
           {selectedNode.kind === "update" && <><label>Attribute<input value={selectedNode.config?.attribute ?? ""} onChange={event => changeConfig(selected, { attribute: event.target.value })}/></label><label>New value<input value={selectedNode.config?.value ?? ""} onChange={event => changeConfig(selected, { value: event.target.value })}/></label></>}
           {!["message", "delay", "branch", "update"].includes(selectedNode.kind) && <><p>Configure this step before activation. Execution uses the workspace services required by this component.</p><label>Notes<textarea value={String(selectedNode.config?.notes ?? "")} onChange={event => changeConfig(selected, { notes: event.target.value })}/></label></>}
@@ -424,10 +467,36 @@ export default function LiveCanvas({canvasId,canvasName,workspaceId:requestedWor
         </div>
       </aside>}
     </div>
+    {graph.nodes.some(node => canvasMessageConfigs(node.config).some(channel => channel.channel === "iam")) && <div className={styles.priorityControl}><button className="secondary" onClick={() => setPriorityOpen(true)}>Set exact priority</button></div>}
+    {priorityOpen && <CanvasStepPriority nodes={graph.nodes} close={() => setPriorityOpen(false)} apply={ids => {
+      commit({...graph, nodes: graph.nodes.map(node => {
+        const rank = ids.indexOf(node.id);
+        if (rank < 0) return node;
+        const configs = canvasMessageConfigs(node.config).map(channel => channel.channel === "iam" ?
+          {...channel, delivery: {...(channel.delivery as object ?? {}), iamOrder: rank}} : channel);
+        return {...node, config: canvasMessageStepConfig(configs, node.config)};
+      })});
+      setPriorityOpen(false);
+    }}/>}
     {contentAnalyticsNode&&<CanvasContentAnalytics canvasId={canvasId} workspaceId={workspaceId} nodeId={contentAnalyticsNode} onClose={()=>setContentAnalyticsNode(null)}/>}
+    {copyError&&!copyMessage&&<Notice error>{copyError}</Notice>}
+    {copyMessage&&<Modal title="Convert to independent message" onClose={()=>{if(!copyBusy){setCopyMessage(undefined);setCopyError("");}}}>
+      <div className={workspaceStyles.form}>
+        <p>Copy {copyMessage.name} ({copyMessage.channel}) into this Canvas step and open the channel editor.</p>
+        <ul>{copyMessage.fields.map(field=><li key={field}>{field}</li>)}</ul>
+        {copyError&&<Notice error>{copyError}</Notice>}
+        <div className={workspaceStyles.toolbar}>
+          <button className="secondary" disabled={copyBusy} onClick={()=>{setCopyMessage(undefined);setCopyError("");}}>Cancel</button>
+          {copyError&&<button className="secondary" disabled={copyBusy} onClick={()=>void requestIndependent(copyMessage.node)}>Refresh copy preview</button>}
+          <button className="primary" disabled={copyBusy} onClick={()=>void requestIndependent(copyMessage.node,copyMessage.revision)}>
+            {copyBusy?"Copying…":"Copy and edit channels"}
+          </button>
+        </div>
+      </div>
+    </Modal>}
     {stepEditorNode?.kind==='optimizer'?<CanvasChannelEditor key={stepEditorNode.id} node={stepEditorNode} canvasId={canvasId} locale={locale} workspaceId={workspaceId} quietEnabled={wizard.send.quietEnabled} connected={graph.edges.some(([,to])=>to===stepEditorNode.id)} onDone={(config,label)=>{finishStep(stepEditorNode,label,config);setStepEditorId(null);}} onChannel={()=>{}}/>:stepEditorNode&&<CanvasStepEditor key={stepEditorNode.id} node={stepEditorNode} graph={graph} workspaceId={workspaceId} canvasId={canvasId} entryOnce={entryOnce} conversionEvents={wizard.conversionEvents} connected={graph.edges.some(([,to])=>to===stepEditorNode.id)} onDone={(label,config)=>{finishStep(stepEditorNode,label,config);setStepEditorId(null);}}/>}
     {messageEditorNode&&<CanvasMessageStepEditor key={messageEditorNode.id} node={messageEditorNode} canvasId={canvasId} locale={locale} workspaceId={workspaceId} quietEnabled={wizard.send.quietEnabled} groups={subscriptionGroups} testAvailable={!browserDraft} connected={graph.edges.some(([,to])=>to===messageEditorNode.id)} onDone={(config,label)=>{finishStep(messageEditorNode,label,config);setMessageEditorId(null);}}/>}
-    {embedded&&!adding&&<CanvasBuildToolbar graph={graph} wizard={wizard} workspaceId={workspaceId} canvasId={browserDraft?undefined:canvasId} dirty={hasUnsavedChanges||metadataDirty} onBeforeTest={onBeforeTest??(()=>save())} busy={!loaded||working||parentSaving} zoom={zoom} onZoom={setZoom} simple={simple} onSimple={setSimple} fullscreen={expanded} onFullscreen={fullscreen} onSave={onSave??(()=>void save())} onContinue={onContinue??(()=>{})} changeBrief={changeBrief??(()=>{})}/>}
+    {embedded&&!adding&&<CanvasBuildToolbar onSelectStep={id=>setSelected(id)} graph={graph} wizard={wizard} workspaceId={workspaceId} canvasId={browserDraft?undefined:canvasId} dirty={hasUnsavedChanges||metadataDirty} onBeforeTest={onBeforeTest??(()=>save())} busy={!loaded||working||parentSaving} zoom={zoom} onZoom={setZoom} simple={simple} onSimple={setSimple} fullscreen={expanded} onFullscreen={fullscreen} onSave={onSave??(()=>void save())} onContinue={onContinue??(()=>{})} changeBrief={changeBrief??(()=>{})}/>}
     {adding && <div className={styles.addBar}><button onClick={() => { setAdding(false);setPendingKind(null); setLinkFrom(null);linkRouteIndex.current=undefined; }}>Cancel Add Step</button><span>or Press <kbd>Esc</kbd></span></div>}
   </section>;
 }

@@ -8,7 +8,7 @@ export type WorkspaceFeatureScope = (typeof workspaceFeatureScopes)[number];
 
 const cookieName = "braze_workspace_features";
 const sessionSeconds = 3600;
-type Grant = { teams?:Record<string,string[]>; tokenHash: string; workspaces: Record<string, WorkspaceFeatureScope[]> };
+type Grant = { name?:string; teams?:Record<string,string[]>; tokenHash: string; workspaces: Record<string, WorkspaceFeatureScope[]> };
 
 export class WorkspaceFeatureError extends Error {
   constructor(message: string, public status = 403) {
@@ -85,6 +85,24 @@ export function workspaceFeatureSession(request: Request, token?: string) {
 
 // Existing demo routes stay available without an access registry. An empty or
 // malformed configured registry always denies access, including old sessions.
+export function workspaceOptimizationPaused(workspaceId: string) {
+ return (process.env.BRAZE_OPTIMIZATION_PAUSED_WORKSPACES??"").split(",")
+  .some(value=>value.trim()===workspaceId && workspaceId.length>0);
+}
+
+export function savedWorkspaceAccess(identity: string, workspace: string) {
+ const demo=identity==="demo"&&process.env.BRAZE_WORKSPACE_FEATURE_ACCESS===undefined;
+ const grant=!demo&&/^[a-f0-9]{64}$/.test(identity)?grantByHash(identity):undefined;
+ const scopes=grant&&Object.hasOwn(grant.workspaces,workspace)?grant.workspaces[workspace]:[];
+ const limited=grant?.teams!==undefined;
+ const teams=limited&&Array.isArray(grant?.teams?.[workspace])?grant!.teams![workspace]:[];
+ return {
+  limited,
+  has:(scope:WorkspaceFeatureScope)=>Boolean(workspace)&&(demo||Array.isArray(scopes)&&scopes.includes(scope)),
+  visible:(ids:string[])=>!limited||ids.length>0&&ids.every(id=>teams.includes(id)),
+ };
+}
+
 export function dashboardAccess(request:Request,workspace:string){
  const demo=process.env.BRAZE_WORKSPACE_FEATURE_ACCESS===undefined;
  const grant=featureGrant(request);
@@ -95,5 +113,5 @@ export function dashboardAccess(request:Request,workspace:string){
  function visible(ids:string[]){
   return !limited||ids.length>0&&ids.every(id=>teams.includes(id));
  }
- return {has,visible,limited,deny:(scope:WorkspaceFeatureScope)=>has(scope)?null:Response.json({error:'Insufficient workspace access.'},{status:grant?403:401})};
+ return {has,visible,limited,identity:grant?.tokenHash??(demo?"demo":""),reviewer:typeof grant?.name==="string"&&grant.name.trim()?grant.name.trim():demo?"Local reviewer":"Workspace reviewer",deny:(scope:WorkspaceFeatureScope)=>has(scope)?null:Response.json({error:'Insufficient workspace access.'},{status:grant?403:401})};
 }

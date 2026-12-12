@@ -15,6 +15,8 @@ type Props = Pick<Parameters<typeof CanvasChannelEditor>[0], "node" | "canvasId"
 export default function CanvasMessageStepEditor({ node, groups, testAvailable, onDone, ...common }: Props) {
   const [configs, setConfigs] = useState<CanvasMessageConfig[]>(() => canvasMessageConfigs(node.config));
   const [active, setActive] = useState(() => node.config?.channel ?? "");
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [name, setName] = useState(node.label);
   useUnsavedChanges(name!==node.label||JSON.stringify(configs)!==JSON.stringify(canvasMessageConfigs(node.config)));
   const selected = configs.find(config => config.channel === active);
@@ -41,16 +43,26 @@ export default function CanvasMessageStepEditor({ node, groups, testAvailable, o
           onClick={() => item.channel && item.channel !== active && select(item.channel, config, label)}>
           {canvasMessageChannels.find(([value]) => value === item.channel)?.[1] ?? item.channel}
         </button>)}
-        {missing.length > 0 && !node.config?.linkedCampaignId && <select aria-label="Add channel" value="" onChange={event => select(event.target.value, config, label)}>
-          <option value="" disabled>Add channel</option>
-          {missing.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-        </select>}
-        {configs.length > 1 && <button type="button" onClick={() => {
-          const remaining = configs.filter(item => item.channel !== active);
-          setConfigs(remaining);
-          setName(label);
-          setActive(remaining[0].channel!);
-        }}>Remove selected channel</button>}
+        {missing.length > 0 && !node.config?.linkedCampaignId && <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}>Add channel</button>}
+        {configs.length > 1 && <button type="button" onClick={() => setRemoving(true)}>Remove selected channel</button>}
+        {node.config?.linkedCampaignId && <p>Unlink the Campaign in step details to add channels.</p>}
+        {adding && <fieldset className={styles.channelChoices}><legend>Choose a channel</legend>
+          {missing.map(([id, title]) => <button type="button" key={id} onClick={() => {
+            select(id, config, label);
+            setAdding(false);
+          }}>{title}</button>)}
+        </fieldset>}
+        {removing && <div role="group" aria-label="Confirm channel removal" className={styles.channelChoices}>
+          <span>Remove this channel and its message configuration?</span>
+          <button type="button" onClick={() => setRemoving(false)}>Cancel</button>
+          <button type="button" onClick={() => {
+            const remaining = configs.filter(item => item.channel !== active);
+            setConfigs(remaining);
+            setName(label);
+            setActive(remaining[0].channel!);
+            setRemoving(false);
+          }}>Remove channel</button>
+        </div>}
       </div>
     </div>
   ) : null;

@@ -1,10 +1,13 @@
 import { getCampaign, getResource } from "./braze-store";
-import { webhookCredentialIds, webhookPermissionError } from "./webhook-access";
+import { hasWebhookConfiguration, webhookAccess, webhookCredentialIds, webhookPermissionError } from "./webhook-access";
 
 export function authorizeWebhookConfig(request:Request,workspaceId:string,surface:"canvas"|"campaign"|"template",value:unknown,previous?:unknown) {
   const linked = surface==="canvas" ? linkedWebhookCampaigns(value,workspaceId) : [];
   const denied=webhookPermissionError(request,workspaceId,surface,[value,previous,linked]);
   if(denied)return denied;
+  const access=webhookAccess(request,workspaceId);
+  if(access.configured && access.manage && !access.test(surface) && hasWebhookConfiguration([value,previous,linked]))
+    return Response.json({error:"Editing this Webhook requires the matching message editing permission."},{status:403});
   for(const id of new Set(webhookCredentialIds([value,linked]))){
     const record=getResource(id);
     if(record?.type!=="webhook-credentials"||record.status!=="Active"||String(record.data.workspaceId??"local")!==workspaceId)

@@ -132,7 +132,7 @@ test('managed credentials are scoped and checked against the rendered destinatio
   process.env.BRAZE_WEBHOOK_ACCESS=JSON.stringify([{tokenHash:createHash('sha256').update(token).digest('hex'),workspaces:{'webhook-credential':['edit_canvases']}}]);
   process.env.CANVAS_WEBHOOK_FIXTURE_SECRET='fixture-credential';
   try {
-    const credential=(workspaceId,allowedHost)=>store.createResource({type:'webhook-credentials',name:'QA credential',status:'Active',
+    const credential=(workspaceId,allowedHost)=>store.createResource({type:'webhook-credentials',name:"QA credential " + allowedHost,status:'Active',
       data:{workspaceId,allowedHost,scheme:'Bearer',credentialEnv:'CANVAS_WEBHOOK_FIXTURE_SECRET'}});
     const foreign=credential('foreign','127.0.0.1'),wrongHost=credential('webhook-credential','example.invalid');
     const allowed=credential('webhook-credential','127.0.0.1');

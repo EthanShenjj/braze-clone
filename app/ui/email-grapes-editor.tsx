@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import styles from "./email-dnd.module.css";
 import GrapesSidebar from "./email-grapes-sidebar";
+import { messageAssistScope } from "@/lib/campaign-shared";
+import type { AssistContext } from "./canvas-ai-assist";
 import EmailContentNavigation from "./email-content-navigation";
 import { grapesImport, emailRowLayouts, grapesRowMarkup } from "@/lib/email-grapes-template";
 import {
@@ -278,8 +280,9 @@ function PersonalizationPanel({ onClose, onInsert, customAttributes }: { onClose
   </section>;
 }
 
-export default function GrapesEmailEditor({ locale, draft, variantName, save, onClose, onSendingSettings, onOpenTest }: {
-  locale: Locale; draft: CampaignLike; variantName: string; save: (patch: SavePatch) => Promise<boolean>;
+export default function GrapesEmailEditor({ locale, draft, variantName, save, onClose, onSendingSettings, onOpenTest, contentBlock = false, assistContext }: {
+  assistContext?: AssistContext;
+  contentBlock?: boolean; locale: Locale; draft: CampaignLike; variantName: string; save: (patch: SavePatch) => Promise<boolean>;
   onClose: () => void; onSendingSettings: () => void; onOpenTest: () => void;
 }) {
   const [linkAliases, setLinkAliases] = useState<Array<{ url: string; alias: string; tracking: boolean }>>(() => Array.isArray(draft.config?.emailLinkAliases) ? draft.config.emailLinkAliases as Array<{ url: string; alias: string; tracking: boolean }> : []);
@@ -458,6 +461,8 @@ export default function GrapesEmailEditor({ locale, draft, variantName, save, on
       const savingRevision = changeRef.current;
       try {
         const snapshot = capture();
+        if (contentBlock && (snapshot.mjml.match(/<mj-section(?:\s|>)/g) ?? []).length !== 1)
+          throw new Error("A reusable content block must contain one row.");
         const config = { ...draft.config, emailEditorMode: "drag", emailEditorEngine: "grapesjs-mjml", emailGrapesSchemaVersion: 1, emailGrapesProject: snapshot.project, emailMjml: snapshot.mjml, emailStyle: globalStyle, emailLinkAliases: linkAliasesRef.current, emailSending: localizedSending,
           ...(migration.imported && !draft.config?.emailGrapesMigration ? { emailGrapesMigration: { source: draft.config?.emailEditorEngine ?? "html", originalHtml: draft.body ?? "", mode: "html-block" } } : {}) };
         const ok = await save({ subject, body: snapshot.html, config });
@@ -582,7 +587,7 @@ export default function GrapesEmailEditor({ locale, draft, variantName, save, on
       <div className={styles.headerTitle}><b>{draft.name}</b></div>
       <span className={styles.saveState}>{saveState === "saving" ? "Saving…" : saveState === "unsaved" ? "Unsaved changes" : "All changes saved"}</span>
       <button className={styles.headerButton} disabled={!ready || saveState === "saving"} onClick={() => { void persist().then(ok => { if (ok) onOpenTest(); }); }}><Eye size={15}/>{translate(locale, "Preview and test")}</button>
-      <button className={styles.headerButton} disabled={!ready || saveState === "saving"} onClick={() => void saveAndSending()}>{translate(locale, "Sending settings")}</button>
+      <button className={styles.headerButton} disabled={!ready || saveState === "saving"} onClick={() => void saveAndSending()}>{contentBlock ? "Save design" : translate(locale, "Sending settings")}</button>
     </header>
     {leftMode !== "personalization" && <nav className={styles.iconRail} aria-label={translate(locale, "Email editor sections")}>
       <button title={translate(locale, "Sending settings")} aria-label={translate(locale, "Sending settings")} disabled={!ready || saveState === "saving"} onClick={() => void saveAndSending()}><Mail size={21}/></button>
@@ -591,7 +596,7 @@ export default function GrapesEmailEditor({ locale, draft, variantName, save, on
     </nav>}
     <aside className={styles.leftRail}>
       {leftMode === "personalization" ? <PersonalizationPanel onClose={() => setLeftMode("content")} onInsert={insertText} customAttributes={customAttributes}/> : <>
-        <EmailContentNavigation locale={locale} active={leftMode} onNavigate={mode=>mode === "personalization" ? openPersonalization() : setLeftMode(mode)} onClose={()=>ready ? void saveAndClose() : onClose()} onInsert={insertText} disabled={!ready || saveState === "saving"}
+        <EmailContentNavigation assistScope={assistContext??messageAssistScope(draft)} locale={locale} active={leftMode} onNavigate={mode=>mode === "personalization" ? openPersonalization() : setLeftMode(mode)} onClose={()=>ready ? void saveAndClose() : onClose()} onInsert={insertText} disabled={!ready || saveState === "saving"}
           linksPanel={<div className={styles.leftPanel}><b>Link Management</b><p>Give links aliases to track clicks in user profiles and reports.</p>{[...new Set([...snapshotRef.current.html.matchAll(/<a\b[^>]*href=["'](https?:\/\/[^"']+)["']/gi)].map(match => match[1]))].map(url => { const entry = linkAliases.find(row => row.url === url); const update = (patch: Partial<{ alias: string; tracking: boolean }>) => { setLinkAliases(current => { const rows = current.some(row => row.url === url) ? current.map(row => row.url === url ? { ...row, ...patch } : row) : [...current, { url, alias: "", tracking: true, ...patch }]; linkAliasesRef.current = rows; return rows; }); queueCapture(); }; return <div key={url} className={styles.linkRow}><small>{url}</small><label>Link alias<input aria-label={`Alias for ${url}`} value={entry?.alias ?? ""} onChange={event => update({ alias: event.target.value })}/></label><label><input type="checkbox" checked={entry?.tracking ?? true} onChange={event => update({ tracking: event.target.checked })}/> Track this alias</label></div>; })}</div>}
           languagesPanel={<div className={styles.leftPanel}><b>Subject and preheader translations</b><p>Message content uses its default language.</p>{emailLocales.filter(item=>item.code!=="en").map(item=><div key={item.code}><b>{item.label}</b>{(["subjectTranslations","preheaderTranslations"] as const).map(key=><label key={key}>{key==="subjectTranslations"?"Subject":"Preheader"}<input aria-label={`${key==="subjectTranslations"?"Subject":"Preheader"} (${item.label})`} value={String((localizedSending[key] as Record<string,string> | undefined)?.[item.code]??"")} onChange={event=>{setLocalizedSending(current=>({...current,[key]:{...(current[key] as Record<string,string>??{}),[item.code]:event.target.value}}));queueCapture();}}/></label>)}</div>)}</div>}
         />
@@ -612,7 +617,7 @@ export default function GrapesEmailEditor({ locale, draft, variantName, save, on
       <div ref={editorHostRef} className={styles.grapesHost}/>
       <div className={styles.canvasHistory}><span><button aria-label="Undo" disabled={!ready} onClick={() => editorRef.current?.UndoManager.undo()}><Undo2 size={16}/></button><button aria-label="Redo" disabled={!ready} onClick={() => editorRef.current?.UndoManager.redo()}><Redo2 size={16}/></button></span></div>
     </main>
-    <GrapesSidebar editor={ready ? editorRef.current : null} selected={selected} tab={rightTab} onTab={setRightTab} globalStyle={globalStyle} setGlobalStyle={setGlobalStyle} onChange={() => { setSelected(selectedState(editorRef.current?.getSelected())); queueCapture(); }}/>
+    <GrapesSidebar workspaceId={String(draft.config?.workspaceId ?? "local")} editor={ready ? editorRef.current : null} selected={selected} tab={rightTab} onTab={setRightTab} globalStyle={globalStyle} setGlobalStyle={setGlobalStyle} onChange={() => { setSelected(selectedState(editorRef.current?.getSelected())); queueCapture(); }}/>
     {saveError && <div className={styles.grapesSaveError} role="alert">{saveError}</div>}
     {migration.imported && ready && <div className={styles.grapesMigration} role="note">Existing email imported as an HTML block. Original design data is preserved.</div>}
     <footer className={styles.footer}><button className={styles.download} disabled={!ready} onClick={download}>Download file</button><button className={styles.done} disabled={!ready || saveState === "saving"} onClick={() => void saveAndClose()}>Done</button></footer>

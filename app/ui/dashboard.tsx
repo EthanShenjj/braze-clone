@@ -1,5 +1,6 @@
 "use client";
 
+import { MessageApprovals } from "./message-approvals";
 import WebhookCredentialsWorkspace from "./webhook-credentials-workspace";
 import { DataPlatformPanel } from "./data-platform-panel";
 import TagPicker from "./tag-picker";
@@ -22,7 +23,7 @@ import CampaignSchedule from "./campaign-schedule";
 import CampaignTeamPicker from "./campaign-team-picker";
 import CampaignConversions from "./campaign-conversions";
 import CampaignAudience, { WorkspacePolicySummary, CampaignAudienceStatistics } from "./campaign-audience";
-import { multichannelChannels, type MessageDraft } from "@/lib/campaign-shared";
+import { messageAssistScope, multichannelChannels, type MessageDraft } from "@/lib/campaign-shared";
 import { campaignVariants, allocation, variantLimit } from "@/lib/campaign-shared";
 import { NativeMessagePreview, type TestRequest } from "./message-controls";
 import { preservePrimaryEmailDesign } from "@/lib/unlayer-template";
@@ -347,10 +348,49 @@ export default function Dashboard() {
 }
 
 function NavigationDrawer({ locale, name, items, activePage, close, open, openCampaignChannel }: { locale: Locale; name: string; items: string[]; activePage: string; close: () => void; open: (page: string) => void; openCampaignChannel: (channel: Channel) => void }) {
+  const drawerRef = useRef<HTMLElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const drawer = drawerRef.current;
+    drawer?.querySelector("button")?.focus();
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); return; }
+      if (event.key !== "Tab" || !drawer) return;
+      const controls = [...drawer.querySelectorAll<HTMLElement>("button:not(:disabled),a[href]")];
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {event.preventDefault(); last?.focus();}
+      if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first?.focus();}
+    };
+    document.addEventListener("keydown", keyboard);
+    return () => {document.removeEventListener("keydown", keyboard); if (previous?.isConnected) previous.focus();};
+  }, [name]);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const channels: Channel[] = ["multichannel", "email", "iam", "push", "banner", "content", "sms", "webhook", "whatsapp", "line", "kakao"];
   const featureIcons = { "Feature Flags": Flag, "Landing Pages": LayoutDashboard, "Surveys": ClipboardList, "Content Calendar": CalendarDays, "Messaging Observability": Activity } as const;
-  return <div className={`drawer-backdrop ${name === "Audience" ? "audience-drawer-backdrop" : ""}`} onMouseDown={close}><section className={`nav-drawer ${name === "Audience" ? "audience-navigation-drawer" : ""}`} onMouseDown={e => e.stopPropagation()}><header><h2>{translate(locale, name)}</h2><button type="button" aria-label={translate(locale, "Close navigation")} onClick={close}><X size={18}/></button></header><div className="drawer-list">{items.map((item, index) => { const key = pageKeyForDrawerItem(item); const FeatureIcon = featureIcons[item as keyof typeof featureIcons]; return <div key={item}><button type="button" aria-current={activePage === key ? "page" : undefined} onClick={() => open(key)}><span className="drawer-icon">{name === "Audience" ? <img src={`/braze-audience/nav-${key}.svg`} width={32} height={32} alt=""/> : item==="Campaigns"?<CampaignChannelIcon channel="campaign" size={34}/>:item==="Banners"?<CampaignChannelIcon channel="banner" size={26}/>:FeatureIcon?<FeatureIcon size={20}/>:index % 3 === 0 ? <Grid2X2 size={18}/> : index % 3 === 1 ? <Activity size={18}/> : <Settings size={18}/>}</span><span><b>{translate(locale, item)}</b><small>{translate(locale, drawerDescription(item))}</small></span><ChevronRight size={16}/></button>{name === "Messaging" && item === "Campaigns" && <div className="drawer-channel-group"><button type="button" className="drawer-channel-toggle" aria-expanded={channelsOpen} onClick={() => setChannelsOpen(!channelsOpen)}>{translate(locale, channelsOpen?"Hide by channel":"View by channel")} <ChevronDown size={14} className={channelsOpen ? "open" : ""}/></button>{channelsOpen && <div className="drawer-channel-list">{channels.map(channel => <button type="button" key={channel} onClick={() => openCampaignChannel(channel)}><CampaignChannelIcon channel={channel}/>{translate(locale, channel==="iam"?"In-App Message":channel==="push"?"Push Notification":channelMeta[channel].title)}</button>)}</div>}</div>}</div>; })}</div></section></div>;
+  if (name === "Content") {
+    const groups = [
+      {title: "Assets", links: ["Media Library"]},
+      {title: "Template library", links: items.filter(item => item.endsWith("Templates") || item === "Content Blocks")},
+      {title: "Planning and tools", links: items.filter(item => item !== "Media Library" && !item.endsWith("Templates") && item !== "Content Blocks")},
+    ];
+    return <div className="drawer-backdrop" onMouseDown={close}>
+      <section className="nav-drawer content-library-drawer" ref={drawerRef} role="dialog" aria-modal="true" aria-label={translate(locale, name)} onMouseDown={event=>event.stopPropagation()}>
+        <header><h2>{translate(locale, name)}</h2><button type="button" aria-label="Close navigation" onClick={close}><X size={18}/></button></header>
+        <div className="content-library-directory">{groups.map(group => <section key={group.title}>
+          <h3>{translate(locale,group.title)}</h3>
+          {group.links.map(item => {
+            const key = pageKeyForDrawerItem(item), current = activePage === key;
+            return <button type="button" key={item} aria-current={current ? "page" : undefined} onClick={()=>open(key)}>
+              {translate(locale,item)}<ChevronRight size={15} aria-hidden />
+            </button>;
+          })}
+        </section>)}</div>
+      </section>
+    </div>;
+  }
+  return <div className={`drawer-backdrop ${name === "Audience" ? "audience-drawer-backdrop" : ""}`} onMouseDown={close}><section ref={drawerRef} role="dialog" aria-modal="true" aria-label={translate(locale,name)} className={`nav-drawer ${name === "Audience" ? "audience-navigation-drawer" : ""}`} onMouseDown={e => e.stopPropagation()}><header><h2>{translate(locale, name)}</h2><button type="button" aria-label={translate(locale, "Close navigation")} onClick={close}><X size={18}/></button></header><div className="drawer-list">{items.map((item, index) => { const key = pageKeyForDrawerItem(item); const FeatureIcon = featureIcons[item as keyof typeof featureIcons]; return <div key={item}><button type="button" aria-current={activePage === key ? "page" : undefined} onClick={() => open(key)}><span className="drawer-icon">{name === "Audience" ? <img src={`/braze-audience/nav-${key}.svg`} width={32} height={32} alt=""/> : item==="Campaigns"?<CampaignChannelIcon channel="campaign" size={34}/>:item==="Banners"?<CampaignChannelIcon channel="banner" size={26}/>:FeatureIcon?<FeatureIcon size={20}/>:index % 3 === 0 ? <Grid2X2 size={18}/> : index % 3 === 1 ? <Activity size={18}/> : <Settings size={18}/>}</span><span><b>{translate(locale, item)}</b><small>{translate(locale, drawerDescription(item))}</small></span><ChevronRight size={16}/></button>{name === "Messaging" && item === "Campaigns" && <div className="drawer-channel-group"><button type="button" className="drawer-channel-toggle" aria-expanded={channelsOpen} onClick={() => setChannelsOpen(!channelsOpen)}>{translate(locale, channelsOpen?"Hide by channel":"View by channel")} <ChevronDown size={14} className={channelsOpen ? "open" : ""}/></button>{channelsOpen && <div className="drawer-channel-list">{channels.map(channel => <button type="button" key={channel} onClick={() => openCampaignChannel(channel)}><CampaignChannelIcon channel={channel}/>{translate(locale, channel==="iam"?"In-App Message":channel==="push"?"Push Notification":channelMeta[channel].title)}</button>)}</div>}</div>}</div>; })}</div></section></div>;
 }
 
 function drawerDescription(name: string) {
@@ -377,8 +417,7 @@ function PageContent({ workspaceId, onRefresh, locale, page, campaigns, openPage
   if (page === "ai-decisioning") return <DecisioningWorkspace key={workspaceId+page} notify={notify}/>;
   if (page === "item-recommendations") return <RecommendationWorkspace key={workspaceId+page} notify={notify}/>;
   if (page === "segment-insights") return <AudienceSegmentInsights locale={locale}/>;
-  if (page === "segment-extensions") return <><SegmentExtensions key={workspaceId} workspaceId={workspaceId}/>
-    <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="extension"/></div></>;
+  if (page === "segment-extensions") return <SegmentExtensions key={workspaceId} workspaceId={workspaceId}/>;
   if (page === "import-users") return <AudienceImportUsers key={page} locale={locale} notify={notify}/>;
   if (page === "locations") return <FullLocationsWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "manage-audience") return <FullManageAudienceWorkspace key={page} locale={locale} notify={notify}/>;
@@ -388,7 +427,7 @@ function PageContent({ workspaceId, onRefresh, locale, page, campaigns, openPage
   if (page === "brand-guidelines") return <BrandGuidelinesWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "query-builder") return <><QueryBuilderWorkspace key={page} locale={locale} notify={notify}/>
     <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="query"/></div></>;
-  if (page === "cloud-data-ingestion") return <><SupplementaryWorkspace key={page+workspaceId} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>
+  if (page === "cloud-data-ingestion") return <><SupplementaryWorkspace locale={locale} key={page+workspaceId} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>
     <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="ingestion"/><DataPlatformPanel workspaceId={workspaceId} kind="connected"/></div></>;
   if (page === "currents" || page === "data-sharing") return <><SupplementaryWorkspace key={page+workspaceId} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>
     <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind={page==="currents"?"currents":"sharing"}/></div></>;
@@ -410,6 +449,7 @@ function PageContent({ workspaceId, onRefresh, locale, page, campaigns, openPage
 
 function CampaignEditor({ locale, campaign, onSave, onClose, notify = () => {} }: { locale: Locale; campaign: Campaign; onSave: (c: Campaign, publish?: boolean, silent?: boolean) => Promise<boolean>; onClose: () => void; notify?: (message: string) => void }) {
   const [draft, setDraft] = useState(campaign); const [step, setStep] = useState(0); const [variant, setVariant] = useState(0); const [testOpen, setTestOpen] = useState(false); const [testRequest,setTestRequest]=useState<TestRequest>({});
+  const [approvalBlocked, setApprovalBlocked] = useState(true);
   const draftRef=useRef(draft);draftRef.current=draft;
   const editorText = (text: string) => locale === "zh-CN" && campaign.channel === "iam" ? ({ "Schedule Delivery": "安排交付", "Assign Conversions": "分配转换", "Review Summary": "审查摘要", "Limited access": "访问受限", "Schedule": "日程", "Review": "审查" } as Record<string, string>)[text] ?? translate(locale, text) : translate(locale, text);
   const steps = ["Compose Messages", "Schedule Delivery", "Target Audiences", "Assign Conversions", "Review Summary"];
@@ -469,13 +509,15 @@ function CampaignEditor({ locale, campaign, onSave, onClose, notify = () => {} }
     {step === 1 && <Schedule locale={locale} draft={draft} update={update}/>}
     {step === 2 && <Audience locale={locale} draft={draft} update={update}/>}
     {step === 3 && <Conversions locale={locale} draft={draft} update={update}/>}
-    {step === 4 && <Review locale={locale} draft={draft} go={goToStep} issues={launchIssues}/>}
+    {step === 4 && <><Review locale={locale} draft={draft} go={goToStep} issues={launchIssues}/>
+      <MessageApprovals entity="campaign" id={draft.id} workspaceId={String(draft.config?.workspaceId ?? "local")} revision={autosaveBaseline} dirty={JSON.stringify(draft)!==autosaveBaseline} onGate={setApprovalBlocked}/>
+    </>}
     <footer className="editor-footer">
       <button className="footer-arrow" aria-label={translate(locale, "Back")} disabled={step === 0} onClick={() => goToStep(step - 1)}><ChevronLeft size={17}/></button>
       <div className="editor-footer-steps">{["Compose", "Schedule", "Target", "Assign", "Review"].map((name, i) => <button key={name} className={className("footer-step", step === i && "current", i<4 && !stepIssues[i].length && "complete", step>i && Boolean(stepIssues[i].length) && "invalid")} onClick={() => goToStep(i)}><span>{i<4&&!stepIssues[i].length ? "✓" : i + 1}</span>{editorText(name)}</button>)}</div>
       <button className="footer-arrow" aria-label={translate(locale, "Forward")} disabled={step === steps.length - 1} onClick={() => goToStep(step + 1)}><ChevronRight size={17}/></button>
       <button className="footer-save" onClick={() => void saveMessage({})}>{translate(locale, "Save Draft")}</button>
-      {step === 4 && !limitedAccess && <button className="primary footer-launch" disabled={Boolean(launchIssues.length) || draft.status === "Active"} onClick={() => void onSave(draft, true)}>{translate(locale, draft.status === "Active" ? "Campaign Active" : "Launch Campaign")}</button>}
+      {step === 4 && !limitedAccess && <button className="primary footer-launch" disabled={approvalBlocked || Boolean(launchIssues.length) || draft.status === "Active"} onClick={() => void onSave(draft, true)}>{translate(locale, draft.status === "Active" ? "Campaign Active" : "Launch Campaign")}</button>}
     </footer>
     {testOpen && <TestModal locale={locale} draft={campaignPreviewDraft(draft)} variantIndex={variant} initialRecipient={testRequest.recipient} initialVariantId={testRequest.variantId} initialCustomUser={testRequest.customUser} initialLocale={testRequest.locale} close={() => setTestOpen(false)}/>}
     <button className="editor-close-shortcut" onClick={onClose}>{translate(locale, "Close editor")}</button>
@@ -657,7 +699,7 @@ export function EmailSendingEditor({ locale, draft, sending, save, onClose, onOp
   const openContent = () => { void persistSettings().then(ok=>{if(ok)onOpenContent();}); };
   const openTest = () => { void persistSettings().then(ok=>{if(ok)onOpenTest();}); };
   const [aiBusy,setAiBusy] = useState(false);
-  const assistSubject = async () => { if(aiBusy)return;setAiBusy(true);setSaveError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt:`Suggest a concise email subject for ${draft.name}. Current subject: ${subject}. Email content: ${(draft.body??"").slice(0,4000)}`})});const result=await response.json();if(!response.ok)throw Error(result.error??"Content generation failed.");setSubject(String(result.subject));}catch(error){setSaveError(error instanceof Error?error.message:"Content generation failed.");}finally{setAiBusy(false);} };
+  const assistSubject = async () => { if(aiBusy)return;setAiBusy(true);setSaveError("");try{const response=await fetch("/api/messages/assist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...messageAssistScope(draft),prompt:`Suggest a concise email subject for ${draft.name}. Current subject: ${subject}. Email content: ${(draft.body??"").slice(0,4000)}`})});const result=await response.json();if(!response.ok)throw Error(result.error??"Content generation failed.");setSubject(String(result.subject));}catch(error){setSaveError(error instanceof Error?error.message:"Content generation failed.");}finally{setAiBusy(false);} };
   const download = () => { const blob = new Blob([draft.body ?? ""], { type: "text/html" }); const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "email-preview.html"; link.click(); URL.revokeObjectURL(link.href); };
   return <section className={brazeSendingStyles.page} aria-label={translate(locale, "Email sending settings")}>
     <header className={brazeSendingStyles.header}><b>{draft.name}</b><button aria-label="BrazeAI Operator"><Sparkles size={19}/></button></header>

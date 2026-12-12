@@ -5,14 +5,17 @@ import { moduleDefaults, objectValue, validateModule, workspaceModules, type Mod
 import { Badge, Card, Empty, FormField, Modal, Notice, ResourceTable, Tabs, WorkspacePage, downloadJson, postAction, requestJson, styles, useRows, type WorkspaceRow } from "./workspace-kit";
 import { useUnsavedChanges } from "./workspace-unsaved";
 import { publishedLandingData, type LandingQuestion } from "@/lib/landing-page-model";
+import { consoleAgentTypes } from "@/lib/agent-console-model";
+import AgentInspection from "./agent-inspection";
 import LandingPageForm from "./landing-page-form";
 import { UserEventRecorder } from "./data-workspaces";
 
 type ModuleProps = { page: string; workspaceId?: string; notify: (message: string) => void };
 export default function ModuleManager({ page, workspaceId = "local", notify }: ModuleProps) {
   const config = workspaceModules[page];
-  const scoped = ["feature-flags", "landing-pages", "surveys", "banners", "banner-placements", "cloud-data-ingestion", "currents", "data-sharing"].includes(page);
+  const scoped = [...consoleAgentTypes, "approval-workflow", "feature-flags", "landing-pages", "surveys", "banners", "banner-placements", "cloud-data-ingestion", "currents", "data-sharing"].includes(page);
   const store = useRows(page, scoped ? workspaceId : undefined);
+  const [inspecting,setInspecting]=useState<WorkspaceRow>();
   const [editing, setEditing] = useState<WorkspaceRow | "new" | null>(null); const [duplicate, setDuplicate] = useState<WorkspaceRow | null>(null);
   const [actionResult, setActionResult] = useState<unknown>(); const [actionTitle, setActionTitle] = useState(""); const [actionError, setActionError] = useState(""); const [busy, setBusy] = useState("");
   const [history, setHistory] = useState(false); const [surveySource, setSurveySource] = useState("Landing Pages"); const [tab, setTab] = useState(page === "technology-partners" ? "Partner Directory" : "Manage");
@@ -52,7 +55,8 @@ export default function ModuleManager({ page, workspaceId = "local", notify }: M
     {page === "data-transformation" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "preview")}>Test</button><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "apply")}>Apply payload</button></>}
     {page === "technology-partners" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "check")}>Check configuration</button>}
     {["currents", "data-sharing"].includes(page) && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "export")}>Export events</button>}
-    {["canvas-step-agents", "data-agents", "catalog-agents", "ai-decisioning"].includes(page) && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "run")}>Run agent</button>}
+    {consoleAgentTypes.includes(page) && <button className="secondary small" onClick={() => setInspecting(row)}>Test and history</button>}
+    {page === "ai-decisioning" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "run")}>Run agent</button>}
     <button className="secondary small" aria-label={`Duplicate ${row.name}`} onClick={() => { setDuplicate(row); setEditing("new"); }}><Copy size={13}/></button>
     {config.statuses && <button className="secondary small" disabled={Boolean(busy) || ["Archived", "Paused"].includes(row.status)} onClick={() => void action(row, "archive")}>{config.statuses.includes("Archived") ? "Archive" : "Pause"}</button>}
   </>;
@@ -72,6 +76,9 @@ export default function ModuleManager({ page, workspaceId = "local", notify }: M
     {page === "cloud-data-ingestion" && <Notice>Use this section to sync pasted source rows. Configure scheduled warehouse runs in Snowflake integrations.</Notice>}
     {page === "user-management" && <Notice>These dashboard user and permission records are stored in this workspace. Sign-in and invitations require an identity provider; saving a user does not send an invitation email.</Notice>}
     {editing && <Modal title={`${editing === "new" ? "Create" : "Edit"} ${config.singular}`} onClose={() => { setEditing(null); setProvider(""); }}><ModuleEditor page={page} workspaceId={workspaceId} existing={editing === "new" ? undefined : editing} duplicate={duplicate ?? undefined} initialProvider={provider} save={store.save} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setProvider(""); notify(`${config.singular} saved.`); }}/></Modal>}
+    {inspecting && <Modal title={inspecting.name} onClose={() => setInspecting(undefined)}>
+      <AgentInspection agent={inspecting} workspaceId={workspaceId} onChange={() => void store.reload()}/>
+    </Modal>}
     {actionResult !== undefined && <Modal title={actionTitle} onClose={() => setActionResult(undefined)}><pre className={styles.code}>{JSON.stringify(actionResult, null, 2)}</pre><button className="secondary" onClick={() => downloadJson(actionTitle, actionResult)}>Download result</button></Modal>}
   </WorkspacePage>;
 }

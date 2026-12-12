@@ -54,6 +54,13 @@ test('fresh WhatsApp setup requires layout selection while legacy response draft
 
 test('IAM dark styles are validated before persistence',()=>{const v=native();v.traditional.darkStyle.traditional.headerOpacity=120;assert.match(validateInAppVariant(v).join(' '),/Dark mode.*header opacity/);});
 
+import { registerHooks } from "node:module";
+await import("../scripts/register-runtime.mjs");
+registerHooks({ resolve(specifier, context, next) {
+ if(specifier==="server-only")return {url:"data:text/javascript,export {}",shortCircuit:true};
+ return next(specifier,context);
+} });
+
 test('Copywriter channel text responses and existing email contract share the configured provider',async()=>{
  const {POST}=await import('../app/api/messages/assist/route.ts'),previousFetch=globalThis.fetch,previousEndpoint=process.env.WORKSPACE_AI_ENDPOINT,previousKey=process.env.WORKSPACE_AI_API_KEY;process.env.WORKSPACE_AI_ENDPOINT='https://ai.example.test';process.env.WORKSPACE_AI_API_KEY='test-key';const instructions=[];
  try{globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);instructions.push(body.messages[0].content);return Response.json(body.messages[0].content.includes('text string')?{text:'Updated message'}:{subject:'Email title',html:'<p>Email</p>'});};

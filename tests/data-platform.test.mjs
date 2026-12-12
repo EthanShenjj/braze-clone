@@ -141,6 +141,13 @@ test("connected memberships persist only IDs and SQL extensions publish scoped s
   assert.equal((await pass(workspace, connect)).results[0].status, "Succeeded");
   assert.equal(service.platformSnapshot(workspace, "extension", false).data[0].memberCount, 1);
   changes.splice(0, 1, ["known_member", "false", "2026-12-08T01:35:00.000000000Z", "b"]);
+  const beforePreview=readJob(workspace,"extension",extension.id);
+  const preview=await service.previewExtensionMembership(workspace,{
+    id:extension.id,version:beforePreview.version, config:{sql:"SELECT * FROM db.schema.changes",mode:"incremental"},
+  },{connect});
+  assert.deepEqual(preview,{current:1,added:0,removed:1,projected:0,rows:1,more:false});
+  assert.equal(readJob(workspace,"extension",extension.id).cursor,beforePreview.cursor);
+  assert.equal(service.platformSnapshot(workspace,"extension",false).data[0].memberCount,1);
   assert.equal((await pass(workspace, connect, { at: "2026-12-08T02:15:00.000Z" })).results[0].status, "Succeeded");
   assert.equal(service.platformSnapshot(workspace, "extension", false).data[0].memberCount, 0);
   assert.equal(warehouseMembershipOptions(db, workspace).find(row => row.id === extension.id).id, extension.id);

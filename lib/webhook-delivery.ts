@@ -23,7 +23,7 @@ export type WebhookDeliveryResult = {
   delivered: boolean;
   retryAt?:string;
 };
-export type WebhookDeliveryOptions = { attemptOffset?: number; at?: string };
+export type WebhookDeliveryOptions = { attemptOffset?: number; at?: string; managedHeaders?: WebhookHeader[] };
 
 export function webhookDeliveryCapability() {
   return {
@@ -80,7 +80,7 @@ export async function deliverWebhook(variant: WebhookVariant, context: Record<st
   const url = renderWebhookText(variant.url, context, locale, variant.translations);
   const parsed = new URL(url);
   await assertSafeDestination(parsed);
-  const requestHeaders = variant.headers.map(header => ({ ...header, value: renderWebhookText(header.value, context, locale, variant.translations) }));
+  const requestHeaders = [...variant.headers.map(header => ({ ...header, value: renderWebhookText(header.value, context, locale, variant.translations) })), ...(options?.managedHeaders ?? [])];
   const requestBody = renderWebhookBody(variant, context, locale);
   const headers = new Headers();
   for (const header of requestHeaders) headers.set(header.key, header.value);

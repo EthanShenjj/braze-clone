@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 // Resolve this application's extensionless TypeScript imports under Node's native test runner.
 registerHooks({resolve(specifier,context,nextResolve){
- if(specifier==='./webhook-delivery'&&context.parentURL?.endsWith('/lib/braze-store.ts'))return {url:'data:text/javascript,'+encodeURIComponent(`export function webhookDeliveryCapability(){return {mode:'test',maxAttempts:1,timeoutMs:100};}export async function deliverWebhook(variant){globalThis.__campaignWebhookHeaders=variant.headers;return {url:variant.url,method:variant.method,requestHeaders:variant.headers,requestBody:variant.body,attempts:[{attempt:1,statusCode:200,outcome:'delivered',responseBody:JSON.stringify(variant.headers),error:'',durationMs:1}],delivered:true};}`),shortCircuit:true};
+ if(specifier==='./webhook-delivery'&&context.parentURL?.endsWith('/lib/braze-store.ts'))return {url:'data:text/javascript,'+encodeURIComponent(`export function webhookDeliveryCapability(){return {mode:'test',maxAttempts:1,timeoutMs:100};}export async function deliverWebhook(variant,_context,_locale,_attempts,options){const headers=[...variant.headers,...(options?.managedHeaders??[])];globalThis.__campaignWebhookHeaders=headers;return {url:variant.url,method:variant.method,requestHeaders:headers,requestBody:variant.body,attempts:[{attempt:1,statusCode:200,outcome:'delivered',responseBody:JSON.stringify(headers),error:'',durationMs:1}],delivered:true};}`),shortCircuit:true};
  if(specifier.startsWith('@/')){const url=new URL('../'+specifier.slice(2)+'.ts',import.meta.url);return nextResolve(url.href,context);}
  if(specifier==='server-only')return {url:'data:text/javascript,export {}',shortCircuit:true};
  if(specifier.startsWith('.')&&context.parentURL?.startsWith('file:')){const url=new URL(specifier,context.parentURL);if(!/\.[a-z]+$/i.test(url.pathname)&&existsSync(fileURLToPath(url)+'.ts'))return nextResolve(url.href+'.ts',context);}
@@ -333,4 +333,27 @@ test('WhatsApp audience qualification and delivery preparation use the assigned 
  assert.equal(JSON.parse(sent.data_json).message.subscriptionGroupId,alternate.id);
  const preview=store.prepareWhatsAppTest({campaignId:wa.id,config:wa.config,variantId:'second',recipients:[recipients[1]]});
  assert.equal(preview.tests[0].subscriptionGroupId,alternate.id);
+});
+
+test("Multiple managed headers replace manual matches and block an incomplete credential",async t=>{
+ const first="BRAZE_WEBHOOK_SECRET_FIRST_FIXTURE",second="BRAZE_WEBHOOK_SECRET_SECOND_FIXTURE";
+ process.env[first]="opaque-{{first_name}}";
+ delete process.env[second];
+ t.after(()=>{delete process.env[first];delete process.env[second];});
+ const credential=store.createResource({type:"webhook-credentials",name:"Two headers",status:"Active",data:{
+   scheme:"Headers",allowedHost:"example.test",headerReferences:[{headerName:"X-First",credentialEnv:first},{headerName:"Authorization",credentialEnv:second}],
+ }});
+ const campaign=store.upsertCampaign({...base("cmp_backend_two_headers"),channel:"webhook",config:{controlGroup:0,channelValues:{
+   webhookVariants:[{id:"headers",name:"Headers",url:"https://example.test/hook",method:"POST",headers:[{id:"manual",key:"x-first",value:"Manual"}],
+     body:"{}",bodyType:"json",credentialId:credential.id}],
+ }}});
+ globalThis.__campaignWebhookHeaders=null;
+ const missing=await store.sendTestCampaign(campaign.id,{recipient:"user_1"});
+ assert.equal(missing.webhook.delivered,false);
+ assert.equal(globalThis.__campaignWebhookHeaders,null);
+ process.env[second]="second-secret-fixture";
+ const result=await store.sendTestCampaign(campaign.id,{recipient:"user_1"});
+ assert.equal(result.webhook.delivered,true);
+ assert.deepEqual(globalThis.__campaignWebhookHeaders.map(({key,value})=>[key,value]),[["X-First",process.env[first]],["Authorization",process.env[second]]]);
+ assert.doesNotMatch(JSON.stringify(result),/opaque-|second-secret-fixture/);
 });

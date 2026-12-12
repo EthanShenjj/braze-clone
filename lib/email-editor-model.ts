@@ -280,7 +280,6 @@ export function resolveLiquidPreview(source: string, user: PreviewUser = default
       ctx.bottom().items = items.map(flattened); return "";
     }
   });
-  engine.registerTag("renderblock", { parse(token) { this.name = token.args.replace(/^['"]|['"]$/g, ""); }, render() { return workspace?.contentBlocks?.[String(this.name)] ?? ""; } });
   engine.registerTag("promotion_code", {
     parse(token) { this.name = token.args.replace(/^['"]|['"]$/g, ""); },
     render(ctx) {

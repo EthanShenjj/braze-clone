@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { fixedWebhookHost, matchesWebhookCredentialHost } from "@/lib/webhook-credential-host";
+import { Modal, FormField, Notice, requestJson } from "./workspace-kit";
 import {LiquidButton} from "./channel-personalization";
 import styles from "./webhook-editor.module.css";
 import type { TestRequest } from "./message-controls";
@@ -20,10 +22,14 @@ import {
 
 type CampaignLike = { body?: string; config?: Record<string, unknown> };
 type TemplateRecord = { id: string; name: string; description: string; data?: { variant?: WebhookVariant } };
-type Credential = { id: string; name: string; status: string; data?: { allowedHost?: string } };
-function webhookHost(source:string){
-  try { return new URL(source).hostname.toLowerCase(); }
-  catch { return ""; }
+import { WebhookCredentialHeaders, type HeaderReference } from "./webhook-credential-fields";
+
+type Credential = { id: string; name: string; status: string; data?: { allowedHost?: string; includeSubdomains?: boolean } };
+const languages = ["en", "en-GB", "zh-CN", "zh-TW", "ja", "ko", "de", "es", "fr", "hi", "id", "it", "nl", "pl", "pt", "pt-BR", "th", "tr", "vi"];
+const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
+
+function credentialMatches(credential: Credential, host: string) {
+  return matchesWebhookCredentialHost(host, credential.data?.allowedHost ?? "", credential.data?.includeSubdomains);
 }
 
 const builtInTemplates: Array<{ name: string; description: string; variant: Partial<WebhookVariant> }> = [
@@ -44,21 +50,25 @@ export default function WebhookEditor({ draft, update, openTest, surface="campai
   const [tab,setTab]=useState("Compose"),[credentials,setCredentials]=useState<Credential[]>([]);
   const [access,setAccess]=useState<{configured:boolean;manage:boolean;permissions:string[]}>();
   const [savedTemplates, setSavedTemplates] = useState<TemplateRecord[]>([]);
+  const [credentialOpen, setCredentialOpen] = useState(false);
+  const [credentialQuery, setCredentialQuery] = useState("");
+  const [languagesOpen, setLanguagesOpen] = useState(false);
   const [templateName, setTemplateName] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const [customPreview, setCustomPreview] = useState(JSON.stringify(webhookPreviewUser, null, 2));
   const [capability, setCapability] = useState<{ enabled: boolean; allowedHosts: string[] } | null>(null);
   const variant = variants[Math.min(selected, variants.length - 1)] ?? variants[0];
-  const workspaceId=String(draft.config?.workspaceId??"local"),endpointHost=webhookHost(variant.url);
+  const workspaceId=String(draft.config?.workspaceId??"local"),endpointHost=fixedWebhookHost(variant.url),secureHost=fixedWebhookHost(variant.url,true);
   const permission=surface==="canvas"?"edit_canvases":surface==="template"?"edit_webhook_templates":"edit_campaigns";
   const canSelect=Boolean(access?.manage||access?.permissions.includes(permission));
-  const canTest=surface==="template"||Boolean(access?.permissions.includes(permission)||access&&!access.configured&&!variant.credentialId);
-  const readonly=Boolean(!canSelect&&(access?.configured||variant.credentialId));
-  const availableCredentials=credentials.filter(credential=>!credential.data?.allowedHost||!endpointHost||credential.data.allowedHost===endpointHost);
+  const canTest=Boolean(access?.permissions.includes(permission)||access&&!access.configured&&!variant.credentialId);
+  const readonly=Boolean(!access?.permissions.includes(permission)&&(access?.configured||variant.credentialId));
+  const availableCredentials=credentials.filter(credential=>credentialMatches(credential,endpointHost));
 
   useEffect(()=>{
     const controller=new AbortController();
     setCredentials([]);
+    setAccess(undefined);
     const scope=new URLSearchParams({workspaceId,surface});
     void fetch("/api/webhooks/access?"+scope,{signal:controller.signal}).then(response=>response.json()).then(async result=>{
       if(controller.signal.aborted)return;
@@ -80,9 +90,10 @@ export default function WebhookEditor({ draft, update, openTest, surface="campai
     setSelected(Math.max(0, Math.min(nextSelected, next.length - 1)));
   };
   const patchVariant = (patch: Partial<WebhookVariant>) => {
+    if (readonly || !access) return;
     const current={...variant,...patch},credential=credentials.find(row=>row.id===current.credentialId);
-    const host=webhookHost(current.url);
-    if(patch.url!==undefined&&host&&credential?.data?.allowedHost&&credential.data.allowedHost!==host)current.credentialId=undefined;
+    const host=fixedWebhookHost(current.url);
+    if(patch.url!==undefined&&current.credentialId&&(!host||credential&&!credentialMatches(credential,host)))current.credentialId=undefined;
     persist(variants.map((item,index)=>index===selected?current:item));
   };
   const addVariant = () => {
@@ -110,7 +121,7 @@ export default function WebhookEditor({ draft, update, openTest, surface="campai
     if (response.ok) { const saved = await response.json(); setSavedTemplates(current => [saved, ...current]); setTemplateName(""); }
     else setCopyStatus((await response.json()).error??"Could not save the Webhook template.");
   };
-  const addLocale = () => { const next = window.prompt("Locale code", "zh-CN")?.trim(); if (next && !variant.locales.includes(next)) patchVariant({ locales: [...variant.locales, next] }); };
+  const addLocale = () => setLanguagesOpen(true);
   const setTranslation = (key: string, value: string) => patchVariant({ translations: { ...variant.translations, [locale]: { ...(variant.translations[locale] ?? {}), [key]: value } } });
   const setJsonPairs = (pairs: WebhookJsonPair[]) => patchVariant({ jsonPairs: pairs, body: webhookJsonBody(pairs) });
   const patchJsonPair = (id: string, patch: Partial<WebhookJsonPair>) => setJsonPairs(variant.jsonPairs.map(pair => pair.id === id ? { ...pair, ...patch } : pair));
@@ -136,23 +147,23 @@ export default function WebhookEditor({ draft, update, openTest, surface="campai
     catch { setCopyStatus("Clipboard unavailable. Select the request to copy it."); }
   };
 
-  if(readonly)return <section className="braze-section"><h3>Webhook</h3><p>Read-only access</p>
-    {variant.credentialId&&<p>Credential · Hidden</p>}
-    <pre>{requestPreview}</pre>
-    <a href={"/webhook-credentials?"+new URLSearchParams({workspaceId})}>Manage Webhook access</a>
-  </section>;
-
   return <div className={`webhook-editor ${styles.editor}`}>
+    {readonly && <Notice>Read-only access. Sensitive request values are hidden.</Notice>}
     <div className="webhook-toolbar">
-      <div className="webhook-variants"><b>Variants</b>{variants.map((item, index) => <button type="button" key={item.id} className={index === selected ? "selected" : ""} onClick={() => setSelected(index)}>{item.name}</button>)}<button type="button" aria-label="Add webhook variant" onClick={addVariant}><Plus size={14}/></button></div>
-      <div className="webhook-template-actions"><button type="button" className="secondary small" onClick={() => setTemplateOpen(!templateOpen)}>Choose New Template</button><button type="button" className="secondary small" disabled={variants.length === 1} onClick={removeVariant}><Trash2 size={13}/> Remove</button></div>
+      <div className="webhook-variants"><b>Variants</b>{variants.map((item, index) => <button type="button" key={item.id} className={index === selected ? "selected" : ""} onClick={() => setSelected(index)}>{item.name}</button>)}<button type="button" aria-label="Add webhook variant" disabled={readonly || !access} onClick={addVariant}><Plus size={14}/></button></div>
+      <div className="webhook-template-actions"><button type="button" className="secondary small" disabled={readonly || !access} onClick={() => setTemplateOpen(!templateOpen)}>Choose New Template</button><button type="button" className="secondary small" disabled={readonly || !access || variants.length === 1} onClick={removeVariant}><Trash2 size={13}/> Remove</button></div>
     </div>
-    {templateOpen && <section className="webhook-template-picker"><h3>Webhook templates</h3>{builtInTemplates.map(template => <button type="button" key={template.name} onClick={() => applyTemplate(template.variant)}><b>{template.name}</b><small>{template.description}</small></button>)}{savedTemplates.filter(template => template.data?.variant).map(template => <button type="button" key={template.id} onClick={() => applyTemplate(template.data!.variant!)}><b>{template.name}</b><small>{template.description}</small></button>)}</section>}
-    {!templateOpen&&<div className={styles.split}><aside className={styles.preview}><h3>Preview</h3><pre>{requestPreview}</pre><button type="button" className="secondary small" disabled={Boolean(previewError)} onClick={() => void copyRequest()}>Copy request</button>{copyStatus && <p role="status">{copyStatus}</p>}<p>Adding a webhook allows you to send data to third-party systems or your own servers.</p></aside><main><nav className={styles.tabs}>{["Compose","Test"].map(name=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}>{name}</button>)}<button type="button" onClick={addLocale}>Manage languages</button></nav>{tab==="Test"?<section><h3>Preview as custom user</h3><textarea aria-label="Webhook preview user JSON" value={customPreview} onChange={event=>{setCustomPreview(event.target.value);setCopyStatus("");}}/>{previewError&&<p role="alert">{previewError}</p>}<p>{capability?.enabled?"Webhook delivery is available for configured destinations.":"Preview this request before sending. Contact your administrator to enable webhook test delivery."}</p><button type="button" className="primary" disabled={!canTest||Boolean(previewError)} onClick={() => openTest(testRequest)}>Test webhook</button></section>:<><h3>Compose Webhook</h3>
+    {templateOpen && !readonly && Boolean(access) && <section className="webhook-template-picker"><h3>Webhook templates</h3>{builtInTemplates.map(template => <button type="button" key={template.name} onClick={() => applyTemplate(template.variant)}><b>{template.name}</b><small>{template.description}</small></button>)}{savedTemplates.filter(template => template.data?.variant).map(template => <button type="button" key={template.id} onClick={() => applyTemplate(template.data!.variant!)}><b>{template.name}</b><small>{template.description}</small></button>)}</section>}
+    {(!templateOpen || readonly)&&<div className={styles.split}><aside className={styles.preview}><h3>Preview</h3><pre>{requestPreview}</pre><button type="button" className="secondary small" disabled={Boolean(previewError)} onClick={() => void copyRequest()}>Copy request</button>{copyStatus && <p role="status">{copyStatus}</p>}<p>Adding a webhook allows you to send data to third-party systems or your own servers.</p></aside><main><nav className={styles.tabs}>{["Compose","Test"].map(name=><button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}>{name}</button>)}<button type="button" disabled={readonly || !access} onClick={addLocale}>Manage languages</button></nav><fieldset disabled={readonly || !access} className={styles.editorFields}>{tab==="Test"?<section><h3>Preview as custom user</h3><textarea aria-label="Webhook preview user JSON" value={customPreview} onChange={event=>{setCustomPreview(event.target.value);setCopyStatus("");}}/>{previewError&&<p role="alert">{previewError}</p>}<p>{capability?.enabled?"Webhook delivery is available for configured destinations.":"Preview this request before sending. Contact your administrator to enable webhook test delivery."}</p><button type="button" className="primary" disabled={!canTest||Boolean(previewError)} onClick={() => openTest(testRequest)}>Test webhook</button></section>:<><h3>Compose Webhook</h3>
     <div className="form-grid">{field("Variant name", <input value={variant.name} onChange={event => patchVariant({ name: event.target.value })}/>)}{field("HTTP method", <select value={variant.method} onChange={event => patchVariant(changeWebhookMethod(variant, event.target.value as WebhookVariant["method"]))}><option>POST</option><option>GET</option><option>PUT</option><option>DELETE</option></select>)}</div>
     <LiquidButton insert={token=>patchVariant({url:variant.url+token})}/>{field("Webhook URL", <input aria-label="Webhook URL" value={variant.url} onChange={event => patchVariant({ url: event.target.value })} placeholder="https://api.example.com/events"/>, "Supports Liquid and translation tags. Only ports 80 and 443 are accepted.")}
     <div className="webhook-language-row"><Languages size={16}/><b>Languages</b>{variant.locales.map(item => <button type="button" className={locale === item ? "selected" : ""} key={item} onClick={() => setLocale(item)}>{item}</button>)}<button type="button" onClick={addLocale}><Plus size={13}/> Add language</button></div>
-    {field("Credential (Optional)",<select aria-label="Credential" disabled={!canSelect||!availableCredentials.length&&!variant.credentialId} value={variant.credentialId??""} onChange={event=>patchVariant({credentialId:event.target.value||undefined})}><option value="">{availableCredentials.length?"Select...":"No matching credentials"}</option>{variant.credentialId&&!availableCredentials.some(credential=>credential.id===variant.credentialId)&&<option value={variant.credentialId} disabled>Credential unavailable</option>}{availableCredentials.map(credential=><option key={credential.id} value={credential.id}>{credential.name}</option>)}</select>)}
+    <div className={styles.credentialControls}>
+    {canSelect && <input aria-label="Search matching credentials" placeholder="Find a credential" value={credentialQuery} onChange={event => setCredentialQuery(event.target.value)} />}
+    {field("Credential (Optional)",<select aria-label="Credential" disabled={!canSelect||!availableCredentials.length&&!variant.credentialId} value={variant.credentialId??""} onChange={event=>patchVariant({credentialId:event.target.value||undefined})}><option value="">{availableCredentials.length?"Select...":"No matching credentials"}</option>{variant.credentialId&&!availableCredentials.some(credential=>credential.id===variant.credentialId)&&<option value={variant.credentialId} disabled>{readonly ? "Hidden" : "Credential unavailable"}</option>}{availableCredentials.filter(credential => credential.id === variant.credentialId || credential.name.toLowerCase().includes(credentialQuery.trim().toLowerCase())).map(credential=><option key={credential.id} value={credential.id}>{credential.name}</option>)}</select>)}
+    {access?.manage && <button type="button" className="secondary small" disabled={!secureHost} onClick={() => setCredentialOpen(true)}><Plus size={14}/> Add credential</button>}
+    {access?.manage && !secureHost && <small>Enter a fixed HTTPS URL to create a credential.</small>}
+    </div>
     <h3>Request headers</h3><div className="webhook-quick-auth"><span>Quick authentication:</span><button type="button" onClick={() => addAuthorization("Bearer")}>Bearer token</button><button type="button" onClick={() => addAuthorization("Basic")}>Basic</button></div>
     <div className="webhook-headers">{variant.headers.map(header => <div key={header.id}><input aria-label="Header name" value={header.key} onChange={event => patchHeader(header.id, { key: event.target.value })} placeholder="Header name"/><input aria-label={`${header.key || "Header"} value`} type={/authorization|token|secret|api[-_]?key/i.test(header.key) ? "password" : "text"} value={header.value} onChange={event => patchHeader(header.id, { value: event.target.value })} placeholder="Value"/><button type="button" aria-label={`Remove ${header.key || "header"}`} onClick={() => patchVariant({ headers: variant.headers.filter(item => item.id !== header.id) })}><Trash2 size={14}/></button></div>)}<button type="button" className="inline-link" onClick={addHeader}><Plus size={14}/> Add header</button></div>
     <div className="webhook-body-title">
@@ -186,6 +197,84 @@ export default function WebhookEditor({ draft, update, openTest, surface="campai
     {issues.length > 0 && <div className="review-issues" role="alert"><b>Complete before launch</b>{issues.map(issue => <p key={issue}>{issue}</p>)}</div>}
 
     <div className="webhook-footer-actions"><div><input aria-label="Webhook template name" value={templateName} onChange={event => setTemplateName(event.target.value)} placeholder="Template name"/><button type="button" className="secondary small" disabled={Boolean(access?.configured&&!access.manage&&!access.permissions.includes("edit_webhook_templates"))} onClick={() => void saveTemplate()}><Save size={13}/> Save as template</button></div><button type="button" className="primary" disabled={!canTest} onClick={() => openTest(testRequest)}>Test webhook</button></div>
-    </>}</main></div>}
+    </>}</fieldset></main></div>}
+    {credentialOpen && secureHost && <CredentialDialog hostname={secureHost} workspaceId={workspaceId} onClose={() => setCredentialOpen(false)} onCreated={record => {
+      setCredentials(current => [...current, record]);
+      patchVariant({credentialId: record.id});
+      setCredentialOpen(false);
+    }} />}
+    {languagesOpen && <WebhookLanguages selected={variant.locales} onClose={() => setLanguagesOpen(false)} onSave={next => {
+      patchVariant({locales: next});
+      if (!next.includes(locale)) setLocale(next[0]);
+      setLanguagesOpen(false);
+    }} />}
+
   </div>;
+}
+
+function CredentialDialog({ hostname, workspaceId, onClose, onCreated }: {
+  hostname: string; workspaceId: string; onClose: () => void; onCreated: (row: Credential) => void;
+}) {
+  const [name, setName] = useState("");
+  const [scheme, setScheme] = useState("Bearer");
+  const [credentialEnv, setCredentialEnv] = useState("");
+  const [headerName, setHeaderName] = useState("");
+  const [headerReferences,setHeaderReferences]=useState<HeaderReference[]>([{headerName:"",credentialEnv:""}]);
+  const [includeSubdomains, setIncludeSubdomains] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function create() {
+    setBusy(true);
+    setError("");
+    try {
+      const row = await requestJson<Credential>("/api/resources/webhook-credentials?" + new URLSearchParams({ workspaceId }), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({name: name.trim(), status: "Active", data: {
+          workspaceId, allowedHost: hostname, includeSubdomains, scheme,
+          ...(scheme==="Headers"?{headerReferences:headerReferences.map(row=>({headerName:row.headerName.trim(),credentialEnv:row.credentialEnv.trim()}))}:{credentialEnv:credentialEnv.trim()}),
+          ...(scheme === "Header" ? {headerName: headerName.trim()} : {}),
+        }}),
+      });
+      onCreated(row);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not create the credential.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Modal title="Add webhook credential" onClose={() => { if (!busy) onClose(); }}>
+    <div className={styles.dialogFields}>
+      {error && <Notice error>{error}</Notice>}
+      <FormField label="Name"><input value={name} onChange={event => setName(event.target.value)} /></FormField>
+      <FormField label="Authentication"><select value={scheme} onChange={event => setScheme(event.target.value)}>
+        <option value="Bearer">Token authentication (Bearer)</option>
+        <option value="Header">Token authentication (custom header)</option>
+        <option value="Headers">Token authentication (multiple headers)</option>
+        <option value="Basic">Basic authentication</option>
+      </select></FormField>
+      {scheme==="Headers"?<WebhookCredentialHeaders rows={headerReferences} change={setHeaderReferences}/>:<FormField label="Secret environment variable"><input placeholder="BRAZE_WEBHOOK_SECRET_SERVICE" value={credentialEnv} onChange={event => setCredentialEnv(event.target.value)} /></FormField>}
+      {scheme === "Basic" && <small>The server variable contains the username and password separated by a colon.</small>}
+      {scheme === "Header" && <FormField label="Header name"><input value={headerName} onChange={event => setHeaderName(event.target.value)} /></FormField>}
+      <FormField label="Destination hostname"><input value={hostname} readOnly /></FormField>
+      <label><input type="checkbox" checked={includeSubdomains} onChange={event => setIncludeSubdomains(event.target.checked)} /> Include subdomains</label>
+      <button type="button" className="primary" disabled={busy || !name.trim() || (scheme==="Headers"?headerReferences.some(row=>!row.headerName.trim()||!row.credentialEnv.trim()):!credentialEnv.trim()) || scheme === "Header" && !headerName.trim()} onClick={() => void create()}>{busy ? "Adding…" : "Add credential"}</button>
+    </div>
+  </Modal>;
+}
+
+function WebhookLanguages({selected, onClose, onSave}: {selected: string[]; onClose: () => void; onSave: (languages: string[]) => void}) {
+  const [query, setQuery] = useState("");
+  const [next, setNext] = useState(selected);
+  const label = (code: string) => { try { return languageNames.of(code) ?? code; } catch { return code; } };
+  const options = [...new Set([...languages, ...selected])].filter(code => (label(code) + " " + code).toLowerCase().includes(query.trim().toLowerCase()));
+  return <Modal title="Message languages" onClose={onClose}>
+    <div className={styles.dialogFields}>
+      <FormField label="Find a language"><input type="search" value={query} onChange={event => setQuery(event.target.value)} /></FormField>
+      <div className={styles.languageOptions}>{options.map(code => <label key={code}>
+        <input type="checkbox" checked={next.includes(code)} onChange={event => setNext(event.target.checked ? [...next, code] : next.filter(item => item !== code))} /> {label(code)} ({code})
+      </label>)}{!options.length && <p>No matching languages.</p>}</div>
+      <button type="button" className="primary" disabled={!next.length} onClick={() => onSave(next)}>Apply languages</button>
+    </div>
+  </Modal>;
 }

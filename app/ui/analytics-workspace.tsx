@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import MessageReportBuilder from "./message-report-builder";
 import OptimizerReportPanel from './optimizer-report-panel';
 import { Plus, Save } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
@@ -20,7 +21,7 @@ export default function AnalyticsWorkspace({ page, notify, workspaceId = "local"
     <button aria-pressed={!optimizer} className={optimizer?'secondary':'primary'} onClick={()=>setOptimizer(false)}>Message reports</button>
     <button aria-pressed={optimizer} className={optimizer?'primary':'secondary'} onClick={()=>setOptimizer(true)}>Canvas Step with Canvas Optimizer</button>
    </div>
-   {optimizer?<OptimizerReportPanel key={workspaceId} workspaceId={workspaceId}/>:<AnalyticsWorkspaceContent page={page} notify={notify}/>}
+   {optimizer?<OptimizerReportPanel key={workspaceId} workspaceId={workspaceId}/>:<MessageReportBuilder key={workspaceId} workspaceId={workspaceId}/>}
   </div>;
   if (page === "engagement-reports") return <EngagementReportPanel key={workspaceId} workspaceId={workspaceId} locale={locale} notify={notify}/>;
   return <AnalyticsWorkspaceContent page={page} notify={notify}/>;

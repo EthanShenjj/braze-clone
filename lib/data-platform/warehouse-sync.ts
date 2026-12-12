@@ -208,6 +208,29 @@ function applyCanvasEvents(job: DataJob, config: Extract<DataPlatformConfig, { k
   return entered;
 }
 
+type Membership = { id: string; active: boolean };
+
+function compareMembership(job: DataJob, changes: Membership[], replace: boolean, more: boolean) {
+  const db = dataDatabase();
+  const unique = [...new Map(changes.map(change => [change.id, change])).values()];
+  const difference = db.prepare(`
+    WITH incoming AS (
+      SELECT json_extract(value,'$.id') AS user_id, json_extract(value,'$.active') AS active FROM json_each(?)
+    )
+    SELECT
+      (SELECT count(*) FROM workspace_data_members WHERE workspace_id=? AND config_id=?) AS current,
+      count(CASE WHEN incoming.active=1 AND m.user_id IS NULL THEN 1 END) AS added,
+      count(CASE WHEN incoming.active=0 AND m.user_id IS NOT NULL THEN 1 END) AS removed,
+      count(CASE WHEN incoming.active=1 AND m.user_id IS NOT NULL THEN 1 END) AS retained
+    FROM incoming
+    LEFT JOIN workspace_data_members m ON m.workspace_id=? AND m.config_id=? AND m.user_id=incoming.user_id
+  `).get(JSON.stringify(unique), job.workspace_id, job.id, job.workspace_id, job.id) as
+    {current:number;added:number;removed:number;retained:number};
+  const { current, added }=difference;
+  const removed=replace ? more ? null : current-difference.retained : difference.removed;
+  return { current, added, removed, projected: more ? null : current+added-(removed??0), rows:changes.length, more };
+}
+
 function membershipBatch(job: DataJob, members: Array<{ id: string; active: boolean }>, replace: boolean): PreparedBatch {
   return {
     rows: members.length, membershipReady: true,
@@ -253,14 +276,16 @@ export async function prepareSource(job: DataJob, config: SourceConfig, warehous
   };
 }
 
-export async function prepareExtension(job: DataJob, config: ExtensionConfig, warehouse: Warehouse, at: string): Promise<PreparedBatch> {
+async function readExtensionMembers(job: DataJob, config: ExtensionConfig, warehouse: Warehouse, at: string, preview = false) {
   const { sql } = readOnlyStatement(config.sql, membershipLimit + 1);
   const table = `(\n${sql}\n)`;
   if (config.mode === "full") {
     const result = await warehouse.execute(
       `SELECT DISTINCT EXTERNAL_ID::VARCHAR AS EXTERNAL_ID FROM ${table} LIMIT ${membershipLimit + 1}`, [], membershipLimit + 1,
     );
-    return { ...membershipResult(job, resultRecords(result)), cursor: null };
+    const records = resultRecords(result);
+    const batch = fullExtensionMembers(records, preview);
+    return { ...batch, replace: true, cursor: null };
   }
   const cursor = cursorFrom(job);
   if (!cursor || job.request_action === "full") {
@@ -274,7 +299,7 @@ export async function prepareExtension(job: DataJob, config: ExtensionConfig, wa
       [new Date(Date.parse(at) - 120000).toISOString().replace(/Z$/, "000000Z")], membershipLimit + 1);
     const records = sourceRows(resultRecords(result), null);
     for (const row of records) if (typeof row.is_member !== "boolean") throw new DataPlatformError("Incremental memberships require a non-null IS_MEMBER boolean.");
-    return { ...membershipResult(job, records), cursor: records.length ? JSON.stringify(records.at(-1)!.cursor) : null };
+    return { ...fullExtensionMembers(records, preview), replace: true, cursor: records.length ? JSON.stringify(records.at(-1)!.cursor) : null };
   }
   const query = keysetQuery(table, "UPDATED_AT", "SOURCE_ID",
     "src.EXTERNAL_ID::VARCHAR AS EXTERNAL_ID, src.IS_MEMBER::BOOLEAN AS IS_MEMBER", cursor, at, pageSize + 1);
@@ -285,7 +310,22 @@ export async function prepareExtension(job: DataJob, config: ExtensionConfig, wa
     return { id: externalId(row.external_id), active: row.is_member };
   });
   return {
-    ...membershipBatch(job, members, false), more: records.length > pageSize,
+    members, replace: false, more: records.length > pageSize,
     cursor: page.length ? JSON.stringify(page.at(-1)!.cursor) : job.cursor,
   };
+}
+
+function fullExtensionMembers(rows: Record<string, unknown>[], preview: boolean) {
+  if (!preview && rows.length > membershipLimit) throw new DataPlatformError("The membership exceeds 20,000 source rows. Narrow the warehouse query.", 413);
+  return {members:rows.slice(0,membershipLimit).map(row => ({ id: externalId(row.external_id), active: row.is_member !== false })),more:rows.length>membershipLimit};
+}
+
+export async function prepareExtension(job: DataJob, config: ExtensionConfig, warehouse: Warehouse, at: string): Promise<PreparedBatch> {
+  const batch = await readExtensionMembers(job, config, warehouse, at);
+  return { ...membershipBatch(job, batch.members, batch.replace), more: batch.more, cursor: batch.cursor };
+}
+
+export async function previewExtension(job: DataJob, config: ExtensionConfig, warehouse: Warehouse, at: string) {
+  const batch = await readExtensionMembers(job, config, warehouse, at, true);
+  return compareMembership(job, batch.members, batch.replace, batch.more);
 }
