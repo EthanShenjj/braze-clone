@@ -1,11 +1,17 @@
 export const frequencyChannels = ["any", "push", "email", "sms", "webhook", "whatsapp", "line", "kakao"] as const;
 export type FrequencyChannel = typeof frequencyChannels[number];
-export const frequencyChannelLabels: Record<FrequencyChannel, string> = { any: "All channels", push: "Push", email: "Email", sms: "SMS/MMS/RCS", webhook: "Webhook", whatsapp: "WhatsApp", line: "LINE", kakao: "KakaoTalk" };
+export const frequencyChannelLabels: Record<FrequencyChannel, string> = { any: "All channels", push: "Push", email: "Email", sms: "SMS", webhook: "Webhook", whatsapp: "WhatsApp", line: "LINE", kakao: "KakaoTalk" };
 export type FrequencyRule = { id: string; type: FrequencyChannel; messages: number; seconds: number; tagId?: string; categoryId?: string };
 export type FrequencyCategory = { id: string; name: string };
-export type FrequencySettings = { enabled: boolean; rules: FrequencyRule[]; categories: FrequencyCategory[] };
-export type FrequencyPolicy = { frequencyCapping: boolean; excludeFromFrequencyCount: boolean; frequencyCategoryId: string };
-export type FrequencySnapshot = { workspaceId: string; settings: FrequencySettings; updatedAt: string | null; capabilities: { canEdit: boolean; maxRules: number }; availableTags: Array<{ id: string; name: string; parentId: string | null }> };
+export type MessagePrioritization = { enabled: boolean; categoryIds: string[] };
+export type FrequencySettings = { enabled: boolean; rules: FrequencyRule[]; categories: FrequencyCategory[]; prioritization?: MessagePrioritization };
+export type FrequencyPolicy = { frequencyCapping: boolean; excludeFromFrequencyCount: boolean; frequencyCategoryId: string; prioritizeMessages?: boolean; priorityRetryDays?: number };
+export const prioritizedChannels = new Set(["email", "push", "sms", "webhook", "whatsapp", "line", "kakao"]);
+export type FrequencySnapshot = { workspaceId: string; settings: FrequencySettings; updatedAt: string | null; capabilities: { canEdit: boolean; maxRules: number; smsChannelLabel?: "SMS" | "SMS/MMS/RCS" }; availableTags: Array<{ id: string; name: string; parentId: string | null }> };
+export function frequencyChannelLabel(channel: FrequencyChannel, snapshot?: FrequencySnapshot | null) {
+  return channel === "sms" ? snapshot?.capabilities.smsChannelLabel ?? frequencyChannelLabels.sms : frequencyChannelLabels[channel];
+}
+
 export function frequencyChannel(value: string): FrequencyChannel | null {
   const name = value.toLowerCase().replace(/[ _-]/g, "");
   if (["any", "allchannels"].includes(name)) return "any";
@@ -17,7 +23,9 @@ export function frequencyChannel(value: string): FrequencyChannel | null {
 }
 export function frequencyPolicy(input: Record<string, unknown> = {}): FrequencyPolicy {
   const frequencyCapping = input.frequencyCapping !== false && input.ignore_global_frequency_capping !== true;
-  return { frequencyCapping, excludeFromFrequencyCount: !frequencyCapping && (input.excludeFromFrequencyCount !== undefined ? input.excludeFromFrequencyCount === true : input.exclude_from_global_frequency_count !== undefined ? input.exclude_from_global_frequency_count === true : true), frequencyCategoryId: typeof input.frequencyCategoryId === "string" ? input.frequencyCategoryId : "" };
+  return { frequencyCapping, excludeFromFrequencyCount: !frequencyCapping && (input.excludeFromFrequencyCount !== undefined ? input.excludeFromFrequencyCount === true : input.exclude_from_global_frequency_count !== undefined ? input.exclude_from_global_frequency_count === true : true), frequencyCategoryId: typeof input.frequencyCategoryId === "string" ? input.frequencyCategoryId : "",
+    ...(typeof input.prioritizeMessages === "boolean" ? { prioritizeMessages: input.prioritizeMessages } : {}),
+    ...(typeof input.priorityRetryDays === "number" ? { priorityRetryDays: input.priorityRetryDays } : {}) };
 }
 export function frequencySettings(value: unknown): FrequencySettings {
   const data = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -28,9 +36,12 @@ export function frequencySettings(value: unknown): FrequencySettings {
     if (!type) return [];
     return [{ id: String(row.id ?? `legacy-${index}`), type, messages: Number(row.messages ?? row.limit), seconds: Number(row.seconds ?? (row.window === "per week" ? 604800 : row.window === "per month" ? 2592000 : 86400)), ...(row.tagId ? { tagId: String(row.tagId) } : {}), ...(row.categoryId ? { categoryId: String(row.categoryId) } : {}) }];
   });
-  return { enabled: data.enabled === true, rules, categories };
+  const ranking = data.prioritization as Partial<MessagePrioritization> | undefined;
+  return { enabled: data.enabled === true, rules, categories, ...(ranking ? {
+    prioritization: { enabled: ranking.enabled === true, categoryIds: Array.isArray(ranking.categoryIds) ? ranking.categoryIds : [] },
+  } : {}) };
 }
-export function validateFrequencySettings(input: unknown, maxRules = 10): FrequencySettings {
+export function validateFrequencySettings(input: unknown, maxRules = 15): FrequencySettings {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid frequency capping settings.");
   const data = input as Record<string, unknown>;
   if (typeof data.enabled !== "boolean" || !Array.isArray(data.rules)) throw new Error("Choose an enabled state and a rules array.");
@@ -43,7 +54,7 @@ export function validateFrequencySettings(input: unknown, maxRules = 10): Freque
   for (const rule of settings.rules) {
     if (!rule.id.trim() || ids.has(rule.id)) throw new Error("Rule identifiers must be unique.");
     ids.add(rule.id);
-    if (!Number.isSafeInteger(rule.messages) || rule.messages < 1) throw new Error("Maximum messages must be a positive whole number.");
+    if (!Number.isSafeInteger(rule.messages) || rule.messages < 1 || rule.messages > 100) throw new Error("Maximum messages must be a whole number from 1 to 100.");
     if (!Number.isSafeInteger(rule.seconds) || rule.seconds < 60 || rule.seconds % 60 || rule.seconds > 2592000) throw new Error("Choose a whole-minute window between 1 minute and 30 days.");
   }
   if (!Array.isArray(data.categories ?? [])) throw new Error("Categories must be an array.");
@@ -53,6 +64,13 @@ export function validateFrequencySettings(input: unknown, maxRules = 10): Freque
     categoryIds.add(category.id); names.add(category.name.trim().toLowerCase());
   }
   for (const rule of settings.rules) if (rule.categoryId && !categoryIds.has(rule.categoryId)) throw new Error("Choose an available message category.");
+  if (data.prioritization !== undefined) {
+    const ranking = data.prioritization as Partial<MessagePrioritization> | null;
+    if (!ranking || typeof ranking.enabled !== "boolean" || !Array.isArray(ranking.categoryIds)
+      || new Set(ranking.categoryIds).size !== ranking.categoryIds.length
+      || !ranking.categoryIds.every(id => categoryIds.has(id))) throw new Error("Rank distinct categories from this workspace.");
+    if (ranking.enabled && ranking.categoryIds.length < 2) throw new Error("Rank at least two categories to enable message prioritization.");
+  }
   return settings;
 }
 const formatters = new Map<string, Intl.DateTimeFormat>();

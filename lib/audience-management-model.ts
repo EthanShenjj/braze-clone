@@ -19,6 +19,21 @@ export function segmentGroups(value: unknown): AudienceGroup[] {
   return value as AudienceGroup[];
 }
 
+export type SubscriptionDateRange = { label: string; from: string; to: string };
+
+export function subscriptionDateRange(label: string, today = new Date()): SubscriptionDateRange {
+ const end = today.toISOString().slice(0, 10);
+ if (label === "All Time") return { label, from: "2011-03-29", to: end };
+
+ const start = new Date(today.getTime());
+ if (label === "Last 7 Days") start.setUTCDate(start.getUTCDate() - 6);
+ if (label === "Last 30 Days") start.setUTCDate(start.getUTCDate() - 29);
+ if (label === "Yesterday") start.setUTCDate(start.getUTCDate() - 1);
+ if (label === "This Month to Date") start.setUTCDate(1);
+ const from = start.toISOString().slice(0, 10);
+ return { label, from, to: label === "Yesterday" ? from : end };
+}
+
 export const subscriptionKeywordLanguages=["English","Afrikaans","Arabic","Bengali","Chinese","Croatian","Czech","Danish","Dutch","Estonian","Finnish","French","German","Greek","Hebrew","Hindi","Hungarian","Italian","Japanese","Korean","Latvian","Lithuanian","Malay","Norwegian","Polish","Portuguese","Russian","Slovak","Slovenian","Spanish","South Ndebele","Southern Sotho","Swati","Swedish","Tamil","Tswana","Tsonga","Venda","Xhosa","Zulu","Other"] as const;
 export type SubscriptionKeyword={id:string;category:string;keywords:string[];response:string;linkShortening:boolean;required?:boolean};
 export type SubscriptionSettings={linkShorteningDomain:string;languages:string[];keywords:Record<string,SubscriptionKeyword[]>};

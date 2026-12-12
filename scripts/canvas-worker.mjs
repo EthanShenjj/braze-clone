@@ -63,12 +63,17 @@ async function work(config){
   log('canvas_worker_started',{pid:process.pid,intervalMs:config.intervalMs});
   try{
     const {processCanvasRuntime}=await import('../lib/braze-store.ts');
+    const {processPriorityMessaging,processWorkspaceBackground}=await import('../lib/workspace-background.ts');
     if(typeof processCanvasRuntime!=='function')throw Object.assign(new Error('Canvas runtime is unavailable.'),{code:'CANVAS_RUNTIME_UNAVAILABLE'});
     while(!stopping){
       const at=config.at??new Date().toISOString();
       health.status='running';health.lastStartedAt=new Date().toISOString();health.lastRunAt=at;publish();
       try{
+        const priorityFailed=await processPriorityMessaging(at,config.limit);
         await processCanvasRuntime(at,config.limit);
+        const background=await processWorkspaceBackground(at,config.limit);
+        const modules=[...priorityFailed,...background.failed];
+        if(modules.length)log('workspace_background_failed',{modules});
         health.lastSucceededAt=new Date().toISOString();health.successfulPasses++;health.consecutiveFailures=0;health.lastErrorCode=null;health.status=stopping?'stopping':'idle';
         log('canvas_runtime_pass_completed',{at,successfulPasses:health.successfulPasses});
       }catch(error){

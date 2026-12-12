@@ -1,0 +1,445 @@
+{
+  "requests": 0,
+  "total": 64,
+  "differences": 42,
+  "observations": [
+    {
+      "id": "stop_while_waiting",
+      "expected": [],
+      "actual": [],
+      "matches": true
+    },
+    {
+      "id": "restart_after_expiry",
+      "expected": [],
+      "actual": [
+        "prepared"
+      ],
+      "matches": false
+    },
+    {
+      "id": "duration_first_run_completed",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "reentry_after_max_duration",
+      "expected": 1,
+      "actual": 0,
+      "matches": false
+    },
+    {
+      "id": "first_entry",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "before_reentry_window",
+      "expected": 0,
+      "actual": 0,
+      "matches": true
+    },
+    {
+      "id": "overlapping_skus_after_window",
+      "expected": 1,
+      "actual": 0,
+      "matches": false
+    },
+    {
+      "id": "past_absolute_date",
+      "expected": [],
+      "actual": [
+        "prepared"
+      ],
+      "matches": false
+    },
+    {
+      "id": "string_offset_specific_time",
+      "expected": "2026-12-13T18:00:00.000Z",
+      "actual": "2026-12-13T10:00:00.000Z",
+      "matches": false
+    },
+    {
+      "id": "preview_user_zone",
+      "expected": "2026-12-13T01:00:00.000Z",
+      "actual": "2026-12-13T01:00:00.000Z",
+      "matches": true
+    },
+    {
+      "id": "runtime_user_zone",
+      "expected": "2026-12-13T01:00:00.000Z",
+      "actual": "2026-12-13T09:00:00.000Z",
+      "matches": false
+    },
+    {
+      "id": "longest_path_hours",
+      "expected": 48,
+      "actual": 48,
+      "matches": true
+    },
+    {
+      "id": "conversion_at_60h_of_72h",
+      "expected": 1,
+      "actual": 0,
+      "matches": false
+    },
+    {
+      "id": "conversion_deduplication",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "longest_path_seconds",
+      "expected": 5,
+      "actual": 432000,
+      "matches": false
+    },
+    {
+      "id": "decision_unconnected_no_exits",
+      "expected": true,
+      "actual": {
+        "error": "Action path “decision” needs exactly two routes."
+      },
+      "matches": false
+    },
+    {
+      "id": "event_properties_preview",
+      "expected": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "actual": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-TRAIL-02"
+      },
+      "matches": false
+    },
+    {
+      "id": "event_properties_runtime",
+      "expected": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "actual": {
+        "m1": "first-",
+        "m2": "second-"
+      },
+      "matches": false
+    },
+    {
+      "id": "audience_order_locked_after_launch",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "exit_before_action_live",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "exit_before_action_preview",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "literal_different_sku",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "literal_same_sku",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "dynamic_different_sku",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "dynamic_same_sku",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "email_address_updated",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "array_change_trigger",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "official_entry_variable",
+      "expected": "TRAIL-01",
+      "actual": "",
+      "matches": false
+    },
+    {
+      "id": "official_same_step_reference",
+      "expected": "7",
+      "actual": "",
+      "matches": false
+    },
+    {
+      "id": "local_same_step_reference",
+      "expected": 7,
+      "actual": 7,
+      "matches": true
+    },
+    {
+      "id": "webhook_uses_latest_value",
+      "expected": "TRAIL-01-3",
+      "actual": "TRAIL-01-3",
+      "matches": true
+    },
+    {
+      "id": "invalid_number",
+      "expected": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "actual": {
+        "error": "Context stock must be a number."
+      },
+      "matches": false
+    },
+    {
+      "id": "abort_one_variable",
+      "expected": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "actual": {
+        "error": "Message aborted: skip, line:1, col:1"
+      },
+      "matches": false
+    },
+    {
+      "id": "unavailable_product_without_retry_continues",
+      "expected": true,
+      "actual": {
+        "error": "Connected Content is unavailable for https://example.invalid/product. Configure the allowed host and render on the server., line:1, col:1"
+      },
+      "matches": false
+    },
+    {
+      "id": "context_50kb_keeps_first_only",
+      "expected": [
+        "text"
+      ],
+      "actual": [
+        "text",
+        "copy"
+      ],
+      "matches": false
+    },
+    {
+      "id": "invalid_name_length",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "oversize_definition",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "default_frequency_rules",
+      "expected": 15,
+      "actual": 10,
+      "matches": false
+    },
+    {
+      "id": "frequency_rule_rejects_101",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "one_invalid_member_in_batch",
+      "expected": {
+        "result": 2,
+        "good": true,
+        "bad": true
+      },
+      "actual": {
+        "result": {
+          "error": "Context qty must be a number."
+        },
+        "good": false,
+        "bad": false
+      },
+      "matches": false
+    },
+    {
+      "id": "empty_result_keeps_old_value",
+      "expected": "original",
+      "actual": "",
+      "matches": false
+    },
+    {
+      "id": "entry_properties_over_50kb",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "action_entry_parallel_skus",
+      "expected": [
+        "TRAIL-01",
+        "TRAIL-02"
+      ],
+      "actual": [
+        "TRAIL-01"
+      ],
+      "matches": false
+    },
+    {
+      "id": "action_entry_after_wait",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "shared_email_enrollments",
+      "expected": 2,
+      "actual": 2,
+      "matches": true
+    },
+    {
+      "id": "shared_email_original",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "shared_email_second",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "ineligible_at_first_local_schedule_check",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "quiet_hours_preview",
+      "expected": "skipped",
+      "actual": "skipped",
+      "matches": true
+    },
+    {
+      "id": "quiet_hours_preparation",
+      "expected": "quiet_hours_aborted",
+      "actual": "prepared",
+      "matches": false
+    },
+    {
+      "id": "api_quiet_accepted",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "api_quiet_requeued",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "email_subject_official_and_local",
+      "expected": "A=Boots B=Boots",
+      "actual": "A= B=Boots",
+      "matches": false
+    },
+    {
+      "id": "push_body_official_and_local",
+      "expected": "A=Boots B=Boots",
+      "actual": "A= B=Boots",
+      "matches": false
+    },
+    {
+      "id": "object_serialization_filter",
+      "expected": 7,
+      "actual": {
+        "error": "\"[object Object]\" is not valid JSON"
+      },
+      "matches": false
+    },
+    {
+      "id": "optimizer_no_signal",
+      "expected": false,
+      "actual": true,
+      "matches": false
+    },
+    {
+      "id": "optimizer_push_rejects_click_goal",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "optimizer_rejects_six_variants",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "entered_direct",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_direct",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "entered_through_context",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_through_context",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    },
+    {
+      "id": "entered_same_priority",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_same_priority",
+      "expected": true,
+      "actual": false,
+      "matches": false
+    }
+  ]
+}

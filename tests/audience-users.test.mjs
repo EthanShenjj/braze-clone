@@ -71,3 +71,11 @@ test('contact updates persist actual states, exact membership and valid segment 
  assert.equal(users.checkUserSegment('profile_a',segment.id).matches,true);
  store.applyProfileRows([{external_id:'profile_a',country:'US'}]);assert.equal(users.checkUserSegment('profile_a',segment.id).matches,false);
 });
+
+test('LINE and KakaoTalk receipts are included in selectable history events', () => {
+ const options = model.profileHistoryFilters.flatMap(group => group.events.map(event => `${group.channel}:${event}`));
+ for (const channel of ['line', 'kakao', 'kakaotalk']) {
+  assert.ok(options.includes(model.historyFilterKey(channel, 'delivered')));
+  assert.ok(options.includes(model.historyFilterKey(channel, 'accepted')));
+ }
+});

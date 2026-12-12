@@ -1,4 +1,4 @@
-import { tagNames } from "./tag-model.ts";
+import { tagNames, editResourceTags, type BulkTagMode } from "./tag-model.ts";
 import type { CanvasRecord } from "./braze-store";
 import { initialCanvasGraph, type CanvasGraph } from "./canvas-model.ts";
 import { defaultCanvasWizard } from "./canvas-wizard-model.ts";
@@ -75,7 +75,7 @@ export function patchBrowserCanvas(id: string, patch: Partial<CanvasRecord>, wor
   return item.canvas;
 }
 
-export function tagBrowserCanvases(ids: string[], tags: string[], workspaceId = "local") {
+export function tagBrowserCanvases(ids: string[], tags: string[], workspaceId = "local", mode: BulkTagMode = "replace") {
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) throw new Error("Select at least one Canvas.");
   const items = read();
@@ -83,7 +83,7 @@ export function tagBrowserCanvases(ids: string[], tags: string[], workspaceId = 
   const names = tagNames(tags, true);
   const timestamp = new Date().toISOString();
   for (const item of items) {
-    if (uniqueIds.includes(item.canvas.id)) item.canvas = { ...item.canvas, tags: [...names], updatedAt: timestamp, lastEditedBy: "Browser workspace" };
+    if (uniqueIds.includes(item.canvas.id)) item.canvas = { ...item.canvas, tags: tagNames(editResourceTags(item.canvas.tags,names,mode),true), updatedAt: timestamp, lastEditedBy: "Browser workspace" };
   }
   write(items);
   return items.filter(item => uniqueIds.includes(item.canvas.id)).map(item => item.canvas);

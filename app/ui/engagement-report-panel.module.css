@@ -1,0 +1,66 @@
+.messageSelection {
+  min-width: 140px;
+}
+
+.messageSelection > summary {
+  padding: 8px 10px;
+  border: 1px solid #d5d5df;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.messageList {
+  display: grid;
+  gap: 7px;
+  overflow-y: auto;
+  max-block-size: 180px;
+  padding: 10px 2px;
+}
+
+.messageList label,
+.weekdays label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.messageList small {
+  display: block;
+  color: #646372;
+}
+
+.scheduleFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.weekdays {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border: 1px solid #d5d5df;
+  border-radius: 5px;
+}
+
+.exportLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.attempts {
+  margin: 8px 0;
+  padding-inline-start: 20px;
+}
+
+.attempts li + li {
+  margin-top: 8px;
+}
+
+.attempts small {
+  display: block;
+}

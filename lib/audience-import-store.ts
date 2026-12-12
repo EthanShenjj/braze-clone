@@ -13,7 +13,8 @@ export function runAudienceImport(input:{csv:string;fileName:string;kind:Audienc
  const previous=input.requestId?audienceImportHistory(workspaceId).find(row=>row.data.requestId===input.requestId):undefined;
  if(previous){if(previous.data.signature!==signature)throw new AudienceImportError('This import request has already been used for another file.',409);return previous;}
  return workspaceTransaction(()=>{
-  if(audienceImportHistory(workspaceId).length>=audienceImportLimits.files)throw new AudienceImportError('Free trial environments have a limit of 25 files.');
+  const history=audienceImportHistory(workspaceId);
+  if(history.length>=audienceImportLimits.files)throw new AudienceImportError('Free trial environments have a limit of 25 files.');
   const users=configuredAudienceUsers({channel:'push',config:{workspaceId}}),newProfiles=new Map<string,Record<string,unknown>>(),resolved: Array<{row:AudiencePreparedRow;id:string}>=[],seenAttributes=new Set<string>();
   const unique=(matches:UserRecord[],label:string)=>{if(matches.length>1)throw new AudienceImportError(`More than one user matches ${label}. Use an external_id or braze_id instead.`);return matches[0]?.id;};
   const resolve=(identity:AudienceImportIdentity):string=>{
@@ -25,7 +26,8 @@ export function runAudienceImport(input:{csv:string;fileName:string;kind:Audienc
    if(found)return found;const id=`imp_${randomUUID()}`;newProfiles.set(id,{__importIdentity:key,external_id:id,attributes:{external_id:'',braze_id:id,...(identity.aliasName?{user_alias_name:identity.aliasName,user_alias_label:identity.aliasLabel,aliases:[{alias_name:identity.aliasName,alias_label:identity.aliasLabel}]}:{}),...(identity.phone?{phone:identity.phone}:{})},...(identity.email?{email:identity.email}:{})});return id;
   };
   for(const row of prepared){const id=resolve(row.identity);if(input.kind==='attributes'&&seenAttributes.has(id))throw new AudienceImportError('A user appears more than once in this file.');seenAttributes.add(id);resolved.push({row,id});if(!getUser(id)&&!newProfiles.has(id))newProfiles.set(id,{external_id:id});}
-  if(users.length+newProfiles.size>audienceImportLimits.profiles&&newProfiles.size)throw new AudienceImportError('Free trial environments have a limit of 250 user profiles.');
+  const importedProfiles=history.reduce((count,file)=>count+Number(file.data.created??0),0);
+  if(newProfiles.size&&importedProfiles+newProfiles.size>audienceImportLimits.profiles)throw new AudienceImportError('Free trial CSV imports can create up to 250 user profiles per workspace.');
   const rowsToApply=input.kind==='attributes'?resolved.map(({row,id})=>{const base=newProfiles.get(id)??{external_id:id};const {__importIdentity:_,...profile}=base;return{...profile,...row.profile,external_id:id};}):[...newProfiles.values()].map(({__importIdentity:_,...profile})=>profile);
   const changes=rowsToApply.length?applyProfileRows(rowsToApply,workspaceId):{created:0,updated:0,processed:0};let events=0;
   if(input.kind!=='attributes'){

@@ -1,0 +1,437 @@
+{
+  "requests": 0,
+  "total": 64,
+  "differences": 0,
+  "observations": [
+    {
+      "id": "stop_while_waiting",
+      "expected": [],
+      "actual": [],
+      "matches": true
+    },
+    {
+      "id": "restart_after_expiry",
+      "expected": [],
+      "actual": [],
+      "matches": true
+    },
+    {
+      "id": "duration_first_run_completed",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "reentry_after_max_duration",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "first_entry",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "before_reentry_window",
+      "expected": 0,
+      "actual": 0,
+      "matches": true
+    },
+    {
+      "id": "overlapping_skus_after_window",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "past_absolute_date",
+      "expected": [],
+      "actual": [],
+      "matches": true
+    },
+    {
+      "id": "string_offset_specific_time",
+      "expected": "2026-12-13T18:00:00.000Z",
+      "actual": "2026-12-13T18:00:00.000Z",
+      "matches": true
+    },
+    {
+      "id": "preview_user_zone",
+      "expected": "2026-12-13T01:00:00.000Z",
+      "actual": "2026-12-13T01:00:00.000Z",
+      "matches": true
+    },
+    {
+      "id": "runtime_user_zone",
+      "expected": "2026-12-13T01:00:00.000Z",
+      "actual": "2026-12-13T01:00:00.000Z",
+      "matches": true
+    },
+    {
+      "id": "longest_path_hours",
+      "expected": 48,
+      "actual": 48,
+      "matches": true
+    },
+    {
+      "id": "conversion_at_60h_of_72h",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "conversion_deduplication",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "longest_path_seconds",
+      "expected": 5,
+      "actual": 5,
+      "matches": true
+    },
+    {
+      "id": "decision_unconnected_no_exits",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "event_properties_preview",
+      "expected": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "actual": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "matches": true
+    },
+    {
+      "id": "event_properties_runtime",
+      "expected": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "actual": {
+        "m1": "first-TRAIL-02",
+        "m2": "second-"
+      },
+      "matches": true
+    },
+    {
+      "id": "audience_order_locked_after_launch",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "exit_before_action_live",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "exit_before_action_preview",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "literal_different_sku",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "literal_same_sku",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "dynamic_different_sku",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "dynamic_same_sku",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "email_address_updated",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "array_change_trigger",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "official_entry_variable",
+      "expected": "TRAIL-01",
+      "actual": "TRAIL-01",
+      "matches": true
+    },
+    {
+      "id": "official_same_step_reference",
+      "expected": "7",
+      "actual": "7",
+      "matches": true
+    },
+    {
+      "id": "local_same_step_reference",
+      "expected": 7,
+      "actual": 7,
+      "matches": true
+    },
+    {
+      "id": "webhook_uses_latest_value",
+      "expected": "TRAIL-01-3",
+      "actual": "TRAIL-01-3",
+      "matches": true
+    },
+    {
+      "id": "invalid_number",
+      "expected": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "actual": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "matches": true
+    },
+    {
+      "id": "abort_one_variable",
+      "expected": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "actual": {
+        "stock": 7,
+        "other": true,
+        "continued": true
+      },
+      "matches": true
+    },
+    {
+      "id": "unavailable_product_without_retry_continues",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "context_50kb_keeps_first_only",
+      "expected": [
+        "text"
+      ],
+      "actual": [
+        "text"
+      ],
+      "matches": true
+    },
+    {
+      "id": "invalid_name_length",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "oversize_definition",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "default_frequency_rules",
+      "expected": 15,
+      "actual": 15,
+      "matches": true
+    },
+    {
+      "id": "frequency_rule_rejects_101",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "one_invalid_member_in_batch",
+      "expected": {
+        "result": 2,
+        "good": true,
+        "bad": true
+      },
+      "actual": {
+        "result": 2,
+        "good": true,
+        "bad": true
+      },
+      "matches": true
+    },
+    {
+      "id": "empty_result_keeps_old_value",
+      "expected": "original",
+      "actual": "original",
+      "matches": true
+    },
+    {
+      "id": "entry_properties_over_50kb",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "action_entry_parallel_skus",
+      "expected": [
+        "TRAIL-01",
+        "TRAIL-02"
+      ],
+      "actual": [
+        "TRAIL-01",
+        "TRAIL-02"
+      ],
+      "matches": true
+    },
+    {
+      "id": "action_entry_after_wait",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "shared_email_enrollments",
+      "expected": 2,
+      "actual": 2,
+      "matches": true
+    },
+    {
+      "id": "shared_email_original",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "shared_email_second",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "ineligible_at_first_local_schedule_check",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "quiet_hours_preview",
+      "expected": "skipped",
+      "actual": "skipped",
+      "matches": true
+    },
+    {
+      "id": "quiet_hours_preparation",
+      "expected": "quiet_hours_aborted",
+      "actual": "quiet_hours_aborted",
+      "matches": true
+    },
+    {
+      "id": "api_quiet_accepted",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "api_quiet_requeued",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "email_subject_official_and_local",
+      "expected": "A=Boots B=Boots",
+      "actual": "A=Boots B=Boots",
+      "matches": true
+    },
+    {
+      "id": "push_body_official_and_local",
+      "expected": "A=Boots B=Boots",
+      "actual": "A=Boots B=Boots",
+      "matches": true
+    },
+    {
+      "id": "object_serialization_filter",
+      "expected": 7,
+      "actual": 7,
+      "matches": true
+    },
+    {
+      "id": "optimizer_no_signal",
+      "expected": false,
+      "actual": false,
+      "matches": true
+    },
+    {
+      "id": "optimizer_push_rejects_click_goal",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "optimizer_rejects_six_variants",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "entered_direct",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_direct",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "entered_through_context",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_through_context",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    },
+    {
+      "id": "entered_same_priority",
+      "expected": 1,
+      "actual": 1,
+      "matches": true
+    },
+    {
+      "id": "priority_protects_earlier_canvas_same_priority",
+      "expected": true,
+      "actual": true,
+      "matches": true
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 import 'server-only';
 import {predictiveDatabase} from './braze-store';
 import {getPredictiveUserScores} from './predictive-store';
-import {applyProfileRows,audienceUserMessageHistory,configuredAudienceRuleMatches,configuredAudienceUsers,getAudienceUserSubscriptionState,getCampaign,getResource,getUser,listResources,setSubscriptionMember,setUserEmailSubscriptionStatus,type UserRecord} from './braze-store';
+import {applyProfileRows,audienceUserMessageHistory,profileMessageHistory,configuredAudienceRuleMatches,configuredAudienceUsers,getAudienceUserSubscriptionState,getCampaign,getResource,getUser,listResources,setSubscriptionMember,setUserEmailSubscriptionStatus,type UserRecord} from './braze-store';
 import {AudienceManagementError,scopedSubscriptionGroup,scopedSubscriptionGroups} from './audience-management-store';
 import {profileAliases,profileDevices,userBelongsToWorkspace,userMatchesLookup} from './audience-users-model';
 import {evaluateFlag,stableBucket} from './workspace-modules';
@@ -14,9 +14,11 @@ export function findAudienceUsers(query:string,workspaceId='local'){
 export function audienceUser(id:string,workspaceId='local'){
  const user=getUser(id);if(!user||!userBelongsToWorkspace(user,workspaceId))throw new AudienceManagementError('User not found in this workspace.',404);return user;
 }
-export function audienceUserDetail(id:string,workspaceId='local'){
+export function audienceUserDetail(id:string,workspaceId='local',includeMessages:boolean|'diagnostic'=true){
  const user=audienceUser(id,workspaceId),events=listResources('user-events').filter(row=>row.data.userId===id&&scoped(row.data,workspaceId)),apps=listResources('app-settings').filter(row=>row.status!=='Archived'&&scoped(row.data,workspaceId));
- const messages=audienceUserMessageHistory(id,workspaceId).map(row=>({id:String(row.id),channel:String(row.channel),event_type:String(row.event_type),created_at:String(row.created_at),campaign_id:String(row.campaign_id),campaign_name:row.campaign_name==null?null:String(row.campaign_name),data:obj(JSON.parse(String(row.data_json??'{}')))}));
+ const messages=!includeMessages?[]:(includeMessages==='diagnostic'
+  ?audienceUserMessageHistory(id,workspaceId).filter(row=>Date.parse(String(row.created_at))>=Date.now()-30*86400000).slice(0,100)
+  :profileMessageHistory(id,workspaceId)).map(row=>({id:String(row.id),channel:String(row.channel),event_type:String(row.event_type),created_at:String(row.created_at),campaign_id:String(row.campaign_id),campaign_name:row.campaign_name==null?null:String(row.campaign_name),data:obj(JSON.parse(String(row.data_json??'{}')))}));
  const sessions=events.filter(event=>['session_start','Start Session'].includes(event.name)),dates=sessions.map(row=>String(row.data.createdAt??row.updatedAt)).filter(value=>Number.isFinite(Date.parse(value))).sort();
  const custom=new Map<string,{name:string;count:number;lastAt:string}>();for(const event of events.filter(event=>!event.data.productId&&!['session_start','Start Session'].includes(event.name))){const time=String(event.data.createdAt??event.updatedAt),entry=custom.get(event.name)??{name:event.name,count:0,lastAt:''};entry.count++;if(time>entry.lastAt)entry.lastAt=time;custom.set(event.name,entry);}
  const purchases=events.filter(event=>Boolean(event.data.productId)),orders=events.filter(event=>event.name==='ecommerce.order_placed'),refunds=events.filter(event=>event.name==='ecommerce.order_refunded');

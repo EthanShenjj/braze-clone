@@ -10,7 +10,7 @@ export async function GET(request: Request, context: RouteContext<"/api/subscrip
 export async function PATCH(request: Request, context: RouteContext<"/api/subscription-groups/[id]">) {
   const { id } = await context.params;
   const input = await request.json() as { name?: unknown; description?: unknown; channel?: unknown; status?: unknown; capabilities?:unknown;settings?:unknown;expectedUpdatedAt?:unknown;workspaceId?:unknown };
-  if (input.channel !== undefined && !["Email", "SMS", "WhatsApp", "LINE"].includes(String(input.channel))) return Response.json({ error: "Unsupported channel" }, { status: 400 });
+  if (input.channel !== undefined && !["Email", "SMS", "WhatsApp", "LINE", "KakaoTalk"].includes(String(input.channel))) return Response.json({ error: "Unsupported channel" }, { status: 400 });
   if (input.status !== undefined && !["Active", "Archived"].includes(String(input.status))) return Response.json({ error: "Unsupported status" }, { status: 400 });
   try {
     const result = updateManagedSubscriptionGroup(id, { name: typeof input.name === "string" ? input.name : undefined, description: typeof input.description === "string" ? input.description : undefined, channel: input.channel as SubscriptionChannel | undefined, status: input.status as "Active" | "Archived" | undefined, capabilities:input.capabilities as {sms:boolean;mms:boolean;rcs:boolean}|undefined,settings:input.settings,expectedUpdatedAt:input.expectedUpdatedAt },typeof input.workspaceId==='string'?input.workspaceId:new URL(request.url).searchParams.get('workspaceId')??'local');

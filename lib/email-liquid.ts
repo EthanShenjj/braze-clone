@@ -15,8 +15,62 @@ export function recommendationLiquidObject(resolve:(reference:string)=>Array<Rec
   }
  };
 }
+function zonedLiquidTime(value: unknown, zone: string) {
+ const at = new Date(String(value));
+ if (!Number.isFinite(at.getTime())) return value;
+ const parts = new Intl.DateTimeFormat('en-CA', {
+  timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit',
+  minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset',
+ }).formatToParts(at);
+ const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
+ return `${date.year}-${date.month}-${date.day}T${date.hour}:${date.minute}:${date.second}${date.timeZoneName.slice(3) || '+00:00'}`;
+}
+
 export class AbortMessageError extends Error {constructor(reason="Message aborted."){super(`Message aborted: ${reason}`);this.name="AbortMessageError";}}
+export type ConnectedContentRequest={
+ url:string;
+ retry:boolean;
+ method?:'GET'|'POST';
+ contentType?:string;
+ headers?:Record<string,string>;
+ body?:string;
+ cacheMaxAge?:number;
+ noCache?:boolean;
+ userSpecific?:boolean;
+};
+function connectedContentRequest(args:string,url:string,source:string):ConnectedContentRequest{
+ const options:Record<string,string>={};
+ const pattern=/(?:^|\s):(save|retry|method|headers|content_type|body|cache_max_age|no_cache)(?=\s|$)/g;
+ const flags=[...args.matchAll(pattern)];
+ for(const [index,flag] of flags.entries()){
+  const start=flag.index!+flag[0].length,end=flags[index+1]?.index??args.length;
+  options[flag[1]]=args.slice(start,end).trim();
+ }
+ const method=(options.method||'get').toUpperCase();
+ if(method!=='GET'&&method!=='POST')throw new Error('Connected Content supports GET and POST.');
+ const contentType=options.content_type||(method==='POST'?'application/x-www-form-urlencoded':undefined);
+ let body=options.body;
+ if(body&&method==='GET')throw new Error('A Connected Content body requires POST.');
+ if(body&&contentType==='application/json'&&!/^\s*[\[{]/.test(body))body=JSON.stringify(Object.fromEntries(new URLSearchParams(body)));
+ let headers:Record<string,string>|undefined;
+ if(options.headers){
+  const parsed=JSON.parse(options.headers);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.values(parsed).some(value=>typeof value!=='string'))
+   throw new Error('Connected Content headers must be a JSON object of strings.');
+  headers=parsed;
+ }
+ const noCache=Object.hasOwn(options,'no_cache');
+ const cacheMaxAge=Object.hasOwn(options,'cache_max_age')?Number(options.cache_max_age):undefined;
+ if(!noCache&&cacheMaxAge!==undefined&&(!Number.isInteger(cacheMaxAge)||cacheMaxAge<300||cacheMaxAge>14400))
+  throw new Error('Connected Content caching requires between 300 and 14400 seconds.');
+ const userSpecific=[...source.matchAll(/\{\{([\s\S]*?)\}\}/g)].some(([,expression])=>
+  /(?:^|\s|\()(?:(?:braze|custom_attribute)(?:\[["']|\.))?(?:user_id|braze_id|email|email_address|phone_number|date_of_birth)(?=["']\]|\s|\||$)/i.test(expression));
+ return {url,method,retry:Object.hasOwn(options,'retry'),contentType,body,headers,...(noCache?{noCache}:{}),
+  ...(cacheMaxAge===undefined||noCache?{}:{cacheMaxAge}),...(userSpecific?{userSpecific}:{})};
+}
 export function registerBrazeRuntimeTags(engine:Liquid){
+ engine.registerFilter('as_json_string', value => JSON.stringify(value) ?? '');
+ engine.registerFilter('time_zone', (value, zone) => zonedLiquidTime(value, String(zone)));
  engine.registerTag('message_extras',{parse(token){this.args=token.args;},render(ctx){const match=String(this.args).match(/^:key\s+(\S+)\s+:value\s+([\s\S]+)$/);if(!match)throw new Error('Message Extras require a key and value.');const extras=ctx.get(['__messageExtras']) as Record<string,unknown>|undefined;if(extras)extras[match[1]]=match[2];return '';}});
  engine.registerTag('catalog_selection_items',{
   parse(token){this.args=token.args;},
@@ -37,7 +91,23 @@ export function registerBrazeRuntimeTags(engine:Liquid){
   }
  });
  engine.registerTag("abort_message",{parse(token){this.reason=token.args.replace(/^\(|\)$/g,"");},render(ctx){throw new AbortMessageError(String(engine.evalValueSync(String(this.reason),ctx)??"Message aborted."));}});
- engine.registerTag("connected_content",{parse(token){this.args=token.args;},render(ctx){const args=String(this.args),url=args.split(/\s/)[0].replace(/^['"]|['"]$/g,""),name=/:save\s+([a-zA-Z_]\w*)/.exec(args)?.[1]??"connected",responses=ctx.get(["__connectedContent"]) as Record<string,unknown>|undefined;if(!responses||!Object.hasOwn(responses,url))throw new Error(`Connected Content is unavailable for ${url}. Configure the allowed host and render on the server.`);ctx.bottom()[name]=responses[url];return"";}});
+ engine.registerTag('connected_content',{
+  parse(token){this.args=token.args;},
+  render(ctx){
+   const args=String(this.args).replace(/\{\{([\s\S]*?)\}\}/g,(_,source)=>String(engine.evalValueSync(source.trim(),ctx)??''));
+   const url=(args.trim().match(/^"([^"]+)"|^'([^']+)'|^(\S+)/)?.slice(1).find(Boolean)??'');
+   const name=/:save\s+([a-zA-Z_]\w*)/.exec(args)?.[1]??'connected';
+   const resolver=ctx.getAll().__resolveConnectedContent as ((request:ConnectedContentRequest)=>unknown)|undefined;
+   const responses=ctx.get(['__connectedContent']) as Record<string,unknown>|undefined;
+   if(resolver){
+    const value=resolver(connectedContentRequest(args,url,String(this.args)));
+    if(value!==undefined)ctx.bottom()[name]=value;
+   }
+   else if(responses&&Object.hasOwn(responses,url))ctx.bottom()[name]=responses[url];
+   else throw new Error('Connected Content response is unavailable.');
+   return '';
+  }
+ });
   engine.registerTag("catalog_items",{parse(token){this.args=token.args;},render(ctx){const args=String(this.args).match(/"[^"]*"|'[^']*'|[^\s]+/g)?.map(s=>s.replace(/^['"]|['"]$/g,""))??[],name=args.shift()??"",catalogs=ctx.get(["__catalogs"]) as Record<string,Array<Record<string,unknown>>>|undefined;if(!catalogs?.[name])throw new Error(`Catalog ${name} is unavailable in this render context.`);ctx.bottom().items=args.map(id=>catalogs[name].find(row=>String(row.id)===id)).filter(Boolean);return"";}});
  return engine;
 }
@@ -45,7 +115,14 @@ export function renderBrazeLiquid(source: string, profile: Record<string, unknow
   const engine = registerBrazeRuntimeTags(new Liquid({ strictFilters: true, strictVariables: false, ownPropertyOnly: true, outputEscape: undefined, renderLimit: 100, parseLimit: 1000000, memoryLimit: 10000000 }));
 
   const attributes = { ...(profile.attributes as Record<string, unknown> ?? {}), ...profile };
-  return String(engine.parseAndRenderSync(brazeLiquidSource(source), { ...attributes, braze: attributes, custom_attribute: attributes, ...variables }));
+  return String(engine.parseAndRenderSync(brazeLiquidSource(source), { ...attributes, braze: attributes, custom_attribute: attributes, ...variables, context: canvasLiquidContext({...attributes,...variables}) }));
+}
+export function canvasLiquidContext(profile: Record<string, unknown>) {
+ return {
+  ...profile.canvas_entry_properties as Record<string, unknown>,
+  ...profile.context as Record<string, unknown>,
+  ...profile.canvas_context as Record<string, unknown>,
+ };
 }
 export function validateLiquidHttps(source: string) {
   try {

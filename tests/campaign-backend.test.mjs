@@ -80,6 +80,90 @@ test('new conversion aliases attribute once per exposure and respect properties,
  store.trackProfileEvent({userId:'backend_b',name:'app_upgrade',createdAt:new Date(Date.now()+120000).toISOString()});
  assert.equal(store.getCampaignAnalytics(expired.id).events.filter(e=>e.event_type==='conversion').length,0);
 });
+
+test('Campaign launch blocks an oversized static SMS in a secondary variant with default link shortening',async()=>{
+ const { POST } = await import('../app/api/campaigns/[id]/launch/route.ts');
+ const campaign = store.upsertCampaign(base('cmp_backend_long_sms', {
+   channel: 'sms', schedule: 'Action-based', body: 'Short message',
+   config: {
+     controlGroup: 0, subscriptionGroupId: 'sg_sms_alerts',
+     channelValues: { appendStop: false },
+     smsVariants: [{ id: 'short', name: 'Short', body: 'Hello' }, { id: 'long', name: 'Long', body: 'A'.repeat(1601) }],
+   },
+ }));
+ const launch = () => POST(new Request('http://localhost', { method: 'POST' }), { params: Promise.resolve({ id: campaign.id }) });
+ const invalid = await launch();
+ assert.equal(invalid.status, 400);
+ assert.match((await invalid.json()).error, /Long: SMS\/MMS message must be 1,600 characters or fewer/);
+ assert.equal(store.getCampaign(campaign.id).status, 'Draft');
+
+ const valid = store.getCampaign(campaign.id);
+ valid.config.smsVariants[1].body = 'A'.repeat(1600);
+ store.upsertCampaign(valid);
+ assert.equal((await launch()).status, 200);
+ assert.equal(store.getCampaign(campaign.id).status, 'Active');
+});
+
+test('Campaign launch validates Liquid in each IAM variant before activating triggered delivery',async()=>{
+ const { POST } = await import('../app/api/campaigns/[id]/launch/route.ts');
+ const { defaultGlobal, defaultPage } = await import('../lib/in-app-model.ts');
+ const valid = {
+   id: 'valid', name: 'Valid', global: defaultGlobal, accessibilityLanguage: 'en',
+   sendTo: 'Both Mobile Apps & Web Browsers', pages: [defaultPage(0, { body: '{% if true %}Valid{% endif %}' })],
+ };
+ const invalid = { ...valid, id: 'invalid', name: 'Missing end tag', pages: [{ ...valid.pages[0], body: '{% if true %}unfinished' }] };
+ const campaign = store.upsertCampaign(base('cmp_backend_iam_liquid', {
+   channel: 'iam', schedule: 'Action-based', config: { controlGroup: 0, iamVariants: [valid, invalid] },
+ }));
+ const launch = () => POST(new Request('http://localhost', { method: 'POST' }), { params: Promise.resolve({ id: campaign.id }) });
+ const result = await launch();
+ assert.equal(result.status, 400);
+ assert.match((await result.json()).error, /Missing end tag:.*not closed/);
+ assert.equal(store.getCampaign(campaign.id).status, 'Draft');
+ store.upsertCampaign({ ...campaign, config: { ...campaign.config, iamVariants: [valid] } });
+ assert.equal((await launch()).status, 200);
+ assert.equal(store.getCampaign(campaign.id).status, 'Active');
+});
+
+test('multichannel attribution records one conversion per receiving channel and resolves legacy records',async()=>{
+ const { DatabaseSync } = await import('node:sqlite');
+ const { analyticsChannelConversionRows, campaignMetrics } = await import('../lib/campaign-analytics-model.ts');
+ const userId = 'backend_multichannel_user';
+ store.applyProfileRows([{ external_id: userId, email: 'multichannel@example.test' }]);
+ const campaign = store.upsertCampaign(base('cmp_multichannel_conversion', {
+   channel: 'multichannel', config: {
+     channelValues: { channels: ['Email', 'Push notification', 'SMS/MMS/RCS'] },
+     conversionEvents: [{ type: 'Performs Custom Event', eventName: 'multichannel_paid', deadline: 3, unit: 'Days' }],
+   },
+ }));
+ const receipt = (channel, attributes={}) => store.recordExternalEvent(campaign.id, { userId, event: 'delivered', attributes: { channel, ...attributes } });
+ const convert = () => store.trackProfileEvent({ userId, name: 'multichannel_paid' });
+ assert.throws(() => receipt('whatsapp'), /configured message channel/);
+ receipt('email', { dispatchId: 'email-1' });
+ receipt('push', { dispatchId: 'push-1' });
+ receipt('sms', { test: true });
+ const firstConversion = convert();
+ const firstRows = store.getCampaignAnalytics(campaign.id).events.filter(event => event.event_type === 'conversion');
+ assert.deepEqual(firstRows.map(event => event.channel).sort(), ['email', 'push']);
+ assert.ok(firstRows.every(event => event.data.sourceEventId === firstConversion.id));
+
+ // Previous versions stored conversions on the parent while retaining the channel receipt ID.
+ const db = new DatabaseSync(process.env.BRAZE_DATABASE_PATH);
+ try { db.prepare("UPDATE message_events SET channel = 'multichannel' WHERE campaign_id = ? AND channel = 'email' AND event_type = 'conversion'").run(campaign.id); }
+ finally { db.close(); }
+ receipt('email', { dispatchId: 'email-1' });
+ receipt('push', { dispatchId: 'push-1' });
+ store.recordExternalEvent(campaign.id, { userId, event: 'delivered' });
+ convert();
+ convert();
+ const analytics = store.getCampaignAnalytics(campaign.id);
+ const conversions = analytics.events.filter(event => event.event_type === 'conversion');
+ assert.deepEqual(conversions.map(event => event.channel).sort(), ['email', 'push']);
+ assert.equal(campaignMetrics(analytics.events, 0, true).conversionRate, 200);
+ assert.deepEqual(analyticsChannelConversionRows(campaign, analytics.events, 0).map(row => [row.channel, row.metrics.primaryConversions]), [
+   ['email', 1], ['push', 1], ['sms', 0], ['', 0],
+ ]);
+});
 test('actual Campaign audits include redacted before/after metadata',()=>{
  const original=store.upsertCampaign(base('cmp_backend_audit',{config:{channelValues:{headers:[{key:'Authorization',value:'secret-bearer'}],apiKey:'secret-api-key'}}}));
  store.upsertCampaign({...original,name:'Changed audited name'});
@@ -111,7 +195,7 @@ test('managed credential references resolve only on the server and scrub transpo
  assert.ok(!JSON.stringify(sent).includes('fixture-managed-secret'));assert.ok(!JSON.stringify(store.getCampaignAnalytics(campaign.id)).includes('fixture-managed-secret'));assert.ok(!JSON.stringify(store.listWebhookAttempts(campaign.id)).includes('fixture-managed-secret'));
  const {GET}=await import('../app/api/resources/[type]/route.ts');
  const response=await GET(new Request('http://localhost/api/resources/webhook-credentials'),{params:Promise.resolve({type:'webhook-credentials'})}),payload=await response.json();
- assert.equal(payload.data[0].data.credentialEnv,'BRAZE_TEST_MANAGED_CREDENTIAL');assert.ok(!JSON.stringify(payload).includes('fixture-managed-secret'));
+ assert.equal(response.status,403);assert.doesNotMatch(JSON.stringify(payload),/BRAZE_TEST_MANAGED_CREDENTIAL/);assert.ok(!JSON.stringify(payload).includes('fixture-managed-secret'));
  assert.throws(()=>store.updateResource(credential.id,{data:{credentialEnv:'BRAZE_TEST_MANAGED_CREDENTIAL',scheme:'Bearer',secret:'inline-secret'}}),/reference/);
  store.updateResource(credential.id,{status:'Archived'});const archived=await store.sendTestCampaign(campaign.id,{recipient:'user_1'});assert.equal(archived.webhook.delivered,false);assert.match(archived.webhook.attempts[0].error,/unavailable/);
  delete process.env.BRAZE_TEST_MANAGED_CREDENTIAL;
@@ -177,4 +261,76 @@ test('multichannel launch uses shared parent delivery/conversions/holdout rather
  const result=await store.launchCampaign(parent.id);
  assert.equal(result.run.children.length,1);assert.equal(result.run.children[0].channel,'push');assert.equal(result.run.children[0].run.prepared,1);
  assert.deepEqual(store.getCampaign(parent.id).config.multichannelMessages.push,child);
+});
+
+test('Content Cards wait for an action before first impression, expire from the trigger, and remove on either configured event', async () => {
+ const user='card_recheck_person';
+ store.applyProfileRows([{external_id:user,email:'card@example.test'}],'card-recheck');
+ const expiration={mode:'duration',days:1};
+ const card=store.upsertCampaign(base('cmp_card_recheck',{
+  channel:'content',schedule:'Action-based',
+  config:{workspaceId:'card-recheck',controlGroup:0,contentCardExpiration:expiration,delivery:{iamTriggers:[{id:'show',type:'Perform Custom Event',eventName:'show_card'}]},
+   channelValues:{removalRules:[{type:'custom_event',name:'finished',properties:[{key:'state',value:'ok'}]},{type:'purchase',properties:[{key:'currency',value:'USD'}]}]}},
+ }));
+ const triggeredAt=new Date(Date.now()-2*3600000).toISOString();
+ await store.launchCampaign(card.id);
+ assert.equal(store.sdkCampaignMessages(user).content_cards.length,0);
+ store.trackProfileEvent({userId:user,name:'show_card',createdAt:triggeredAt});
+ await store.processCampaignJobs();
+ const [message]=store.sdkCampaignMessages(user).content_cards;
+ assert.ok(message);
+ assert.equal(message.data.expiresAt,new Date(Date.parse(triggeredAt)+86400000).toISOString());
+ store.trackProfileEvent({userId:user,name:'finished',properties:{state:'pending'}});
+ assert.equal(store.sdkCampaignMessages(user).content_cards.length,1);
+ store.trackProfileEvent({userId:user,name:'purchase',properties:{currency:'USD'}});
+ assert.equal(store.sdkCampaignMessages(user).content_cards.length,0);
+ assert.equal(store.getResource(message.id).status,'Removed');
+
+ const expiry=new Date(Date.now()+3*3600000).toISOString();
+ const launches=store.upsertCampaign(base('cmp_card_expiry',{channel:'content',config:{workspaceId:'card-recheck',controlGroup:0,contentCardExpiration:{mode:'date',at:expiry},channelValues:{creationMode:'launch'}}}));
+ await store.launchCampaign(launches.id);
+ assert.equal(store.sdkCampaignMessages(user).content_cards[0].data.expiresAt,expiry);
+});
+
+test('Banner properties reach the SDK as typed, personalized values and invalid drafts fail launch', async () => {
+ const user='banner_recheck_person',workspace='banner-recheck';
+ store.applyProfileRows([{external_id:user,email:'banner@example.test',first_name:'Ada',attributes:{score:7}}],workspace);
+ const properties=[
+  {key:'displayName',type:'string',value:'{{ first_name }}'},
+  {key:'eligible',type:'boolean',value:'false'},
+  {key:'points',type:'number',value:'{{ custom_attribute.score }}'},
+  {key:'validUntil',type:'timestamp',value:'2026-12-08T20:00:00+08:00'},
+  {key:'cover',type:'image_url',value:'https://example.test/banner.png'},
+  {key:'theme',type:'json',value:'{"layout":"compact"}'},
+ ];
+ const draft=base('cmp_banner_recheck',{channel:'banner',config:{workspaceId:workspace,controlGroup:0,channelValues:{placement:'storefront',editorMode:'html',html:'<p>Hello {{ first_name }}</p>',properties}}});
+ store.upsertCampaign({...draft,id:'cmp_banner_invalid',config:{...draft.config,channelValues:{...draft.config.channelValues,properties:[...properties,properties[0]]}}});
+ await assert.rejects(store.launchCampaign('cmp_banner_invalid'),/must be unique/);
+ store.upsertCampaign(draft);
+ await store.launchCampaign(draft.id);
+ const [banner]=store.sdkCampaignMessages(user).banners;
+ assert.deepEqual(banner.data.payload.properties,{displayName:'Ada',eligible:false,points:7,validUntil:'2026-12-08T12:00:00.000Z',cover:'https://example.test/banner.png',theme:{layout:'compact'}});
+});
+
+test('WhatsApp audience qualification and delivery preparation use the assigned variant group', async () => {
+ const {createWhatsAppVariant}=await import('../lib/whatsapp-model.ts');
+ const alternate=store.createSubscriptionGroup({name:'WhatsApp second sender test',channel:'WhatsApp'});
+ const recipients=['wa_variant_group_first','wa_variant_group_second'];
+ store.applyProfileRows(recipients.map((id,index)=>({external_id:id,email:id+'@example.test',phone:'+1555555010'+index})),'local');
+ store.setSubscriptionMember('sg_whatsapp_updates',recipients[0],'subscribed');
+ store.setSubscriptionMember(alternate.id,recipients[1],'subscribed');
+ const variants=[
+  {...createWhatsAppVariant(),id:'first',messageTypeChosen:true,subscriptionGroupId:'sg_whatsapp_updates'},
+  {...createWhatsAppVariant(1),id:'second',messageTypeChosen:true,subscriptionGroupId:alternate.id},
+ ];
+ const wa=store.upsertCampaign(base('cmp_wa_variant_group',{channel:'whatsapp',config:{controlGroup:0,variantSplits:[0,100],whatsappVariants:variants,audienceGroups:[rule('id','is_any_of',JSON.stringify(recipients))]}}));
+ assert.equal(store.estimateConfiguredAudience(wa,recipients[0]).lookup.eligible,false);
+ assert.equal(store.estimateConfiguredAudience(wa,recipients[1]).lookup.eligible,true);
+ const result=await store.launchCampaign(wa.id);
+ assert.equal(result.run.eligible,1);
+ const sent=store.activityLog(100).find(row=>row.campaign_id===wa.id&&row.event_type==='prepared');
+ assert.equal(sent.user_id,recipients[1]);
+ assert.equal(JSON.parse(sent.data_json).message.subscriptionGroupId,alternate.id);
+ const preview=store.prepareWhatsAppTest({campaignId:wa.id,config:wa.config,variantId:'second',recipients:[recipients[1]]});
+ assert.equal(preview.tests[0].subscriptionGroupId,alternate.id);
 });

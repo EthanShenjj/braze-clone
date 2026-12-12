@@ -110,12 +110,13 @@ export function canvasProfileRuntimeChanges(before:Record<string,unknown>,after:
  const scope=base(input),old=paths(profileValues(before)),next=paths(profileValues(after)),events:CanvasRuntimeEvent[]=[];
  const emit=(kind:CanvasRuntimeEvent['kind'],key:string,fields:Partial<CanvasRuntimeEvent>)=>{const id='profile-change:'+createHash('sha256').update(JSON.stringify([scope.id,scope.workspaceId,scope.userId,kind,key])).digest('hex');events.push({...scope,id,kind,...fields,...(input.updateSource?{updateSource:input.updateSource}:{})});};
  for(const path of [...new Set([...old.keys(),...next.keys()])].sort()){
+  if(Array.isArray(old.get(path))||Array.isArray(next.get(path)))continue;
   if(old.has(path)===next.has(path)&&equivalent(old.get(path),next.get(path)))continue;
   const previous=old.has(path)?{previousValue:old.get(path)}:{},value=next.has(path)?{value:next.get(path)}:{};
   emit('attribute',path,{attribute:path,...previous,...value,properties:{attribute:path,...previous,...value,removed:!next.has(path)}});
  }
  const oldEmail=before.email??object(before.attributes).email,newEmail=after.email??object(after.attributes).email;
- if(!oldEmail&&typeof newEmail==='string'&&newEmail.includes('@'))emit('email_added','email',{previousValue:oldEmail,value:newEmail,properties:{email:newEmail}});
+ if(oldEmail!==newEmail&&typeof newEmail==='string'&&newEmail.includes('@'))emit('email_added','email',{previousValue:oldEmail,value:newEmail,properties:{email:newEmail}});
  for(const channel of ['email','push'] as const){const previous=subscriptionState(before,channel),value=subscriptionState(after,channel);if(value!==undefined&&value!==previous)emit('subscription',channel,{subscriptionType:channel,subscriptionState:value,previousValue:previous,value,properties:{subscriptionType:channel,subscriptionState:value}});}
  const oldGroups=object(before.subscriptionGroups??object(before.attributes).subscriptionGroups),newGroups=object(after.subscriptionGroups??object(after.attributes).subscriptionGroups);
  for(const groupId of Object.keys(newGroups).sort()){

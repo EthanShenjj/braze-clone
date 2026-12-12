@@ -10,7 +10,7 @@ export function GET(request: Request) {
 
 export async function POST(request: Request) {
   const input = await request.json() as { name?: unknown; description?: unknown; channel?: unknown; capabilities?:unknown;workspaceId?:unknown };
-  if (typeof input.name !== "string" || !["Email", "SMS", "WhatsApp", "LINE"].includes(String(input.channel))) return Response.json({ error: "name and a supported channel are required" }, { status: 400 });
+  if (typeof input.name !== "string" || !["Email", "SMS", "WhatsApp", "LINE", "KakaoTalk"].includes(String(input.channel))) return Response.json({ error: "name and a supported channel are required" }, { status: 400 });
   try {
     if(typeof input.description==='string'&&input.description.length>250)throw new Error('Description must contain at most 250 characters.');
     return Response.json(createManagedSubscriptionGroup({ name: input.name, description: typeof input.description === "string" ? input.description : "", channel: input.channel as SubscriptionChannel,capabilities:input.capabilities },typeof input.workspaceId==='string'?input.workspaceId:'local'), { status: 201 });

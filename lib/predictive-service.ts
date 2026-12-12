@@ -6,7 +6,7 @@ import {audienceRuleIssues} from './campaign-shared';
 import {PredictiveError,assertPredictionKind,CHURN_MIN_TRAIN_PER_CLASS,CHURN_MIN_VALID_PER_CLASS,validatePredictiveDefinition,PREDICTIVE_MIN_POSITIVE,PREDICTIVE_MAX_USERS,PREDICTIVE_MAX_EVENTS,DAY,type PredictiveDefinition,type PredictiveModel,type PredictiveKind,type PredictiveMode} from './predictive-model';
 import {initializePredictive,listPredictiveModels,requirePredictiveModel,createPredictiveDraft,savePredictiveDraft,enqueuePredictive,archivePredictive,restorePredictive,listPredictiveJobs,getPredictiveAnalytics,publishedPredictiveScores,claimPredictiveJob,heartbeatPredictiveJob,assertPredictiveLease,predictiveVersion,publishPredictiveGeneration,failPredictiveJob,recordPredictiveSchedulingFailure,predictiveTransaction,type PredictiveJob} from './predictive-store';
 import {churnEventSource,featureRows,outcomesForWindow,userHoldout,analyticsFromPredictions,demoPredictiveData,isRealPredictiveRecord,FEATURE_NAMES,type PredictiveUser,type PredictiveEvent,type FeatureRow} from './predictive-data';
-import {lightGBMProtocol,trainLightGBM,predictLightGBM} from './predictive-engine';
+import {lightGBMProtocol,trainLightGBM,predictLightGBM,predictivePython} from './predictive-engine';
 
 type Row=Record<string,unknown>;
 const db=()=>{const d=predictiveDatabase();initializePredictive(d);return d;};
@@ -14,13 +14,17 @@ function scope(value:unknown){if(typeof value!=='string'||!value.trim()||value.l
 export function canEditPredictive(){return process.env.BRAZE_PREDICTIVE_READ_ONLY!=='1';}
 function edit(){if(!canEditPredictive())throw new PredictiveError('This workspace is read only for predictions.',403);}
 function runtimeRequired(){if(process.env.VERCEL)throw new PredictiveError('Predictive training is unavailable on this Vercel runtime. Use persistent self-hosting with Python LightGBM and the predictive worker.',503);}
-let healthPromise:Promise<{available:boolean;error?:string}>|undefined,healthAt=0;
+let healthPromise:Promise<{available:boolean;error?:string;engineVersion?:string}>|undefined,healthAt=0,healthInterpreter="";
 export async function predictiveRuntime(workspaceId?:string,kind?:PredictiveKind){const persistent=!process.env.VERCEL;
  if(!persistent)return{available:false,persistent:false,error:'Vercel uses ephemeral SQLite and has no persistent prediction worker. Run this feature on the local / self-hosted deployment.'};
- if(!healthPromise||Date.now()-healthAt>60000){healthAt=Date.now();healthPromise=lightGBMProtocol({action:'health'}).then(()=>({available:true})).catch(error=>({available:false,error:error.message}));}
+ const interpreter=predictivePython();
+ if(!healthPromise||Date.now()-healthAt>60000||healthInterpreter!==interpreter){
+  healthAt=Date.now();healthInterpreter=interpreter;
+  healthPromise=lightGBMProtocol({action:'health'},interpreter).then(result=>({available:true,engineVersion:String(result.version??"")})).catch(error=>({available:false,error:error.message}));
+ }
  const health=await healthPromise,conn=db(),heartbeat=conn.prepare('SELECT * FROM predictive_runtime WHERE id=1').get() as Row|undefined,queue=conn.prepare(`SELECT count(*) AS n FROM predictive_jobs j JOIN predictive_models m ON m.id=j.model_id AND m.workspace_id=j.workspace_id WHERE j.state IN ('Queued','Running') ${workspaceId?'AND m.workspace_id=?':''} ${kind?'AND m.kind=?':''}`).get(...(workspaceId?[workspaceId]:[]),...(kind?[kind]:[])) as {n:number};
  const composite=mlWorkerStatus(conn,'ml'),predictionHeartbeat=heartbeat?String(heartbeat.heartbeat_at):null,heartbeatAt=composite.active?composite.heartbeatAt:predictionHeartbeat,workerActive=composite.active||Boolean(predictionHeartbeat&&String(heartbeat?.worker_id??'').startsWith('predictive-')&&Date.now()-Date.parse(predictionHeartbeat)>=0&&Date.now()-Date.parse(predictionHeartbeat)<60000);
- return{...health,persistent,heartbeatAt,workerActive,queueCount:queue.n,...(!workerActive&&health.available?{warning:'No recent prediction worker heartbeat. Start npm run ml:worker (or predictive:worker) or explicitly process pending work.'}:{})};
+ return{...health,persistent,interpreter:process.env.PREDICTIVE_PYTHON?"PREDICTIVE_PYTHON":"PATH python3",heartbeatAt,workerActive,queueCount:queue.n,...(!workerActive&&health.available?{warning:'No recent prediction worker heartbeat. Start npm run ml:worker (or predictive:worker) or explicitly process pending work.'}:{})};
 }
 const workspaceUserSQL="COALESCE(json_extract(attributes_json,'$.workspaceId'),json_extract(attributes_json,'$.workspace_id'),'local')=?";
 function currentUsers(workspaceId:string):PredictiveUser[]{const rows=db().prepare(`SELECT id,attributes_json FROM users WHERE ${workspaceUserSQL} ORDER BY id`).all(workspaceId) as Row[];if(rows.length>PREDICTIVE_MAX_USERS)throw new PredictiveError(`This local engine supports at most ${PREDICTIVE_MAX_USERS.toLocaleString()} workspace users. Partition the data before training.`,400);
@@ -117,7 +121,10 @@ export function checkPredictiveData(input:{workspaceId:string;definition:unknown
   warnings.push(...splitIssues(split.train,'Training window',realChurn?CHURN_MIN_TRAIN_PER_CLASS:2),...splitIssues(split.valid,'Validation window',minValidationPerClass));
   canBuild=warnings.length===0;
  }
- return{eligible,positive,negative,canBuild,warnings,needsCollection,validationMode:needsCollection?'user_holdout':'out_of_time',dataCutoff:at,minPositive,minValidationPerClass,historyStart:events.length?events.reduce((first,e)=>e.at<first?e.at:first,events[0].at):null};
+ const validationPositive=split.valid.filter(row=>row.y===1).length;
+ return{eligible,positive,negative,validationPositive,validationNegative:split.valid.length-validationPositive,canBuild,warnings,needsCollection,
+   labelWindowDays:d.windowDays,maturesAt:needsCollection?new Date(Date.parse(at)+d.windowDays*DAY).toISOString():at,
+   validationMode:needsCollection?'user_holdout':'out_of_time',dataCutoff:at,minPositive,minValidationPerClass,historyStart:events.length?events.reduce((first,e)=>e.at<first?e.at:first,events[0].at):null};
 }
 export async function listPredictiveEvents(workspaceId:string,kind:PredictiveKind='event'){
  scope(workspaceId);return{models:listPredictiveModels(db(),workspaceId,kind),events:eventCatalog(workspaceId,kind),runtime:await predictiveRuntime(workspaceId,kind),capabilities:{maxActive:5,minPositive:kind==='churn'?CHURN_MIN_TRAIN_PER_CLASS:PREDICTIVE_MIN_POSITIVE,minValidationPerClass:kind==='churn'?CHURN_MIN_VALID_PER_CLASS:2,canEdit:canEditPredictive()}};

@@ -118,10 +118,17 @@ test('Winning Path Delay Group holds real enrollments until the window then foll
  assert.equal(run.completed,0);assert.equal(store.getUser('winning_delay_user').attributes.delay_winner,undefined);await store.processCanvasRuntime('2026-11-13T11:59:59.000Z');assert.equal(store.getUser('winning_delay_user').attributes.delay_winner,undefined);await store.processCanvasRuntime('2026-11-13T12:00:00.000Z');assert.equal(store.getUser('winning_delay_user').attributes.delay_winner,'first');assert.equal(store.getCanvasWorkspace(canvas.id).runs.find(row=>row.id===run.id).completed,1);
 });
 
-test('the configured Canvas minute limit counts accepted jobs once and defers the next dispatch',async t=>{
+test('Canvas defers at the minute limit and later delivery receipts do not charge a second time',async t=>{
  const canvas=fixture('canvas_rate',{nodes:[node('entry','entry'),node('push','message',{channel:'push',subject:'Hello',message:'Hi {{first_name}}'})],edges:[['entry','push']]});store.applyProfileRows(Array.from({length:10},(_,index)=>({external_id:'canvas_rate_'+index,email:'second'+index+'@example.test',country:'US',attributes:{workspaceId:'canvas_rate',push_token:'device-'+index}})),'canvas_rate');store.updateCanvas(canvas.id,{wizard:{...canvas.wizard,send:{...canvas.wizard.send,rateEnabled:true,rateMode:'shared',ratePerMinute:10}}});
  process.env.MESSAGE_DELIVERY_ENABLED='true';process.env.MESSAGE_DELIVERY_ENDPOINT='https://rate.example.test/send';process.env.MESSAGE_DELIVERY_API_KEY='rate-test-only';let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;return Response.json({id:'rate-'+calls,status:'accepted'});});
- try{store.launchCanvasGraph(canvas.id,{at:'2026-11-12T12:00:00.000Z'});await store.processCanvasRuntime('2026-11-12T12:00:00.000Z');assert.equal(calls,10);await store.processCanvasRuntime('2026-11-12T12:00:59.000Z');assert.equal(calls,10);await store.processCanvasRuntime('2026-11-12T12:01:00.000Z');assert.equal(calls,11);}
+ try{store.launchCanvasGraph(canvas.id,{at:'2026-11-12T12:00:00.000Z'});await store.processCanvasRuntime('2026-11-12T12:00:00.000Z');assert.equal(calls,10);await store.processCanvasRuntime('2026-11-12T12:00:59.000Z');assert.equal(calls,10);
+ const database=new DatabaseSync(process.env.BRAZE_DATABASE_PATH);
+ try {
+  const accepted=database.prepare("SELECT user_id,data_json FROM message_events WHERE campaign_id=? AND event_type='accepted'").all(canvas.id);
+  const receipt=database.prepare("INSERT INTO message_events VALUES (?,?,?,?,?,?,?)");
+  accepted.forEach((row,index)=>receipt.run('late_canvas_receipt_'+index,canvas.id,'push',row.user_id,'delivered','2026-11-12T12:01:00.000Z',row.data_json));
+ }finally{database.close();}
+ await store.processCanvasRuntime('2026-11-12T12:01:00.000Z');assert.equal(calls,11);}
  finally{process.env.MESSAGE_DELIVERY_ENABLED='false';delete process.env.MESSAGE_DELIVERY_ENDPOINT;delete process.env.MESSAGE_DELIVERY_API_KEY;}
 });
 
@@ -138,13 +145,206 @@ test('a terminal Agent provider rejection exits the enrollment without creating 
  finally{delete process.env.CANVAS_AGENT_ENDPOINT;delete process.env.CANVAS_AGENT_API_KEY;}
 });
 
-test('Optimizer promotes an authored combination only after actual accepted exposures and real click receipts',async t=>{
- const config={channel:'push',subject:'Hello',message:"{% message_component 'Body Content' %}",optimizationEvent:'clicks',optimizerComponents:[{id:'body',type:'Body Content',variants:[{id:'one',value:'Winner {{first_name}}'},{id:'two',value:'Other {{first_name}}'}]}]},canvas=fixture('optimizer_outcomes',{nodes:[node('entry','entry'),node('optimizer','optimizer',config)],edges:[['entry','optimizer']]}),cohorts={one:[],two:[]};
+test('Optimizer promotes an authored combination only after actual accepted exposures and real open receipts',async t=>{
+ const config={channel:'push',subject:'Hello',message:"{% message_component 'Body Content' %}",optimizationEvent:'opens',optimizerComponents:[{id:'body',type:'Body Content',variants:[{id:'one',value:'Winner {{first_name}}'},{id:'two',value:'Other {{first_name}}'}]}]},canvas=fixture('optimizer_outcomes',{nodes:[node('entry','entry'),node('optimizer','optimizer',config)],edges:[['entry','optimizer']]}),cohorts={one:[],two:[]};
  // Select real user IDs for two balanced exploration cohorts. Assertions below use observed
  // provider receipts and literal outcomes, independently of the pure allocation calculation.
  for(let index=0;cohorts.one.length<30||cohorts.two.length<30;index++){const id='optimizer_observation_'+index,choice=canvasOptimizerDecision(config,canvas.id+':optimizer',id,[]).selections.body;if(cohorts[choice].length<30)cohorts[choice].push(id);}
  store.applyProfileRows([{external_id:'optimizer_outcomes_user',country:'CA'},...[...cohorts.one,...cohorts.two].map(id=>({external_id:id,email:id+'@example.test',first_name:'Sam',country:'US',attributes:{workspaceId:'optimizer_outcomes',push_token:id}}))],'optimizer_outcomes');store.updateCanvas(canvas.id,{wizard:{...canvas.wizard,entry:{...canvas.wizard.entry,type:'api'}}});const at=new Date(Date.now()-60000).toISOString();store.launchCanvasGraph(canvas.id,{at});
  process.env.MESSAGE_DELIVERY_ENABLED='true';process.env.MESSAGE_DELIVERY_ENDPOINT='https://optimizer.example.test/send';process.env.MESSAGE_DELIVERY_API_KEY='optimizer-test-only';let calls=0;t.mock.method(globalThis,'fetch',async()=>Response.json({id:'optimizer-provider-'+(++calls),status:'accepted'}));
- try{const run=store.triggerCanvas(canvas.id,[...cohorts.one,...cohorts.two],{},'exploration',at);await store.processCanvasRuntime(at,1000);assert.equal(calls,60);for(const userId of cohorts.one)store.recordExternalEvent(canvas.id,{userId,event:'clicked',attributes:{nodeId:'optimizer',canvasRunId:run.id}});store.applyProfileRows([{external_id:'optimizer_optimized_later',email:'later-optimized@example.test',first_name:'Sam',country:'US',attributes:{workspaceId:'optimizer_outcomes',push_token:'later-optimized'}}],'optimizer_outcomes');store.triggerCanvas(canvas.id,['optimizer_optimized_later'],{},'optimized',new Date().toISOString());const selection=store.listResources('canvas-runtime-state').find(row=>row.data.kind==='optimizer-selection'&&row.data.canvasId===canvas.id&&row.data.userId==='optimizer_optimized_later');assert.equal(selection.data.status,'optimized');assert.deepEqual(selection.data.selections,{body:'one'});assert.equal(selection.data.exposures,30);assert.equal(selection.data.outcomes,30);assert.equal(selection.data.rate,1);}
+ try{const run=store.triggerCanvas(canvas.id,[...cohorts.one,...cohorts.two],{},'exploration',at);await store.processCanvasRuntime(at,1000);assert.equal(calls,60);for(const userId of cohorts.one)store.recordExternalEvent(canvas.id,{userId,event:'opened',attributes:{nodeId:'optimizer',canvasRunId:run.id}});const lateIds=Array.from({length:40},(_,index)=>'optimizer_later_'+index);
+  store.applyProfileRows(lateIds.map(id=>({external_id:id,email:id+'@example.test',first_name:'Sam',country:'US',attributes:{workspaceId:'optimizer_outcomes',push_token:id}})),'optimizer_outcomes');
+  const learnedAt=new Date(Date.parse(at)+8*86400000).toISOString();
+  const later=store.triggerCanvas(canvas.id,lateIds,{},'optimized',learnedAt);
+  const selected=store.listResources('canvas-runtime-state').filter(row=>row.data.kind==='optimizer-selection'&&row.data.runId===later.id);
+  assert.equal(selected.length,40);
+  assert.ok(selected.every(row=>row.data.status==='optimized'));
+  const winners=selected.filter(row=>row.data.selections.body==='one');
+  assert.ok(winners.length>=30);
+  assert.ok(winners.every(row=>row.data.exposures===30&&row.data.outcomes===30&&row.data.rate===1));
+  const report=store.getCanvasOptimizerAnalytics(canvas.id,'optimizer','optimizer_outcomes',{},learnedAt);
+  assert.equal(report.status,'optimized');
+  assert.equal(report.totals.sends,60);
+  assert.equal(report.totals.opens,30);
+ }
  finally{process.env.MESSAGE_DELIVERY_ENABLED='false';delete process.env.MESSAGE_DELIVERY_ENDPOINT;delete process.env.MESSAGE_DELIVERY_API_KEY;}
+});
+
+test('Parallel cart enrollments reuse their own product lookup and match only their own purchase',async t=>{
+ const ws='sku_context',userId=ws+'_user';
+ const skuCondition={id:'sku',field:'sku',operator:'equals',value:'{{context.${sku}}}'};
+ const graph={nodes:[
+  node('entry','entry'),
+  node('lookup','context',{contextVariables:[{id:'product',name:'product',type:'Object',
+   value:'{% connected_content https://1.1.1.1/products/{{context.${sku}}} :method post :content_type application/json :body sku={{context.${sku}}} :save product %}{{ product | as_json_string }}'}]}),
+  node('stock','branch',{filterGroups:[{id:'stock',operator:'AND',rules:[
+   {id:'available',field:'canvas_context_variable',operator:'greater_than',value:'0',params:{path:'product.stock',type:'Number',source:'fixed'}},
+  ]}]}),
+  node('orders','action_paths',{evaluationValue:1,evaluationUnit:'Days',paths:[
+   {id:'same',name:'Same order',nextNodeId:'receipt',triggers:[{id:'order',type:'Perform Custom Event',eventName:'order',
+    propertiesEnabled:true,propertyFilters:[{id:'g',operator:'AND',rules:[skuCondition]}]}]},
+   {id:'everyone_else',name:'Other',exit:true},
+  ]}),
+  node('receipt','message',{channel:'push',subject:'Receipt',message:'{{context.${product}.name}}:{{event_properties.${sku}}}'}),
+ ],edges:[['entry','lookup'],['lookup','stock'],['stock','orders'],['orders','receipt']]};
+ const canvas=fixture(ws,graph),wizard=structuredClone(canvas.wizard);
+ wizard.entry.type='api';
+ Object.assign(wizard.audience,{reentryEnabled:true,reentryMode:'window',reentryValue:0,reentryUnit:'Seconds'});
+ store.updateCanvas(canvas.id,{wizard});
+ const at='2026-12-12T00:00:00.000Z';
+ store.launchCanvasGraph(canvas.id,{at});
+ process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS='1.1.1.1';
+ const requests=[];
+ t.mock.method(globalThis,'fetch',async (url,options)=>{
+  assert.equal(options.redirect,'manual');
+  const sku=new URL(url).pathname.split('/').at(-1);
+  assert.equal(options.method,'POST');
+  assert.deepEqual(JSON.parse(options.body),{sku});
+  assert.ok(options.headers.get('Idempotency-Key'));
+  requests.push(sku);
+  return Response.json({name:'Product '+sku,stock:sku==='NOSTOCK'?0:8});
+ });
+ try {
+  const one=store.triggerCanvas(canvas.id,[userId],{sku:'A'},'cart-a',at);
+  const same=store.triggerCanvas(canvas.id,[userId],{sku:'A'},'cart-a2','2026-12-12T00:00:01.000Z');
+  const two=store.triggerCanvas(canvas.id,[userId],{sku:'B'},'cart-b','2026-12-12T00:00:02.000Z');
+  store.triggerCanvas(canvas.id,[userId],{sku:'NOSTOCK'},'cart-no-stock','2026-12-12T00:00:02.000Z');
+  assert.equal(requests.length,0);
+  await Promise.all([store.processCanvasRuntime('2026-12-12T00:00:02.000Z'),store.processCanvasRuntime('2026-12-12T00:00:02.000Z')]);
+  assert.deepEqual(requests.sort(),['A','A','B','NOSTOCK']);
+  const getRun=id=>store.getCanvasWorkspace(canvas.id).runs.find(run=>run.id===id);
+  assert.equal(getRun(one.id).completed,0);
+  assert.equal(getRun(two.id).completed,0);
+  store.trackProfileEvent({userId,name:'order',properties:{sku:'A'},createdAt:'2026-12-12T01:00:00.000Z'});
+  assert.equal(getRun(one.id).completed,1);
+  assert.equal(getRun(same.id).completed,1);
+  assert.equal(getRun(two.id).completed,0);
+  store.trackProfileEvent({userId,name:'order',properties:{sku:'B'},createdAt:'2026-12-12T02:00:00.000Z'});
+  const events=store.activityLog(1000).filter(row=>row.campaign_id===canvas.id&&row.event_type==='prepared');
+  assert.deepEqual(events.map(row=>JSON.parse(row.data_json).message.platforms[0].body).sort(),['Product A:A','Product B:B']);
+  assert.equal(requests.length,4);
+ } finally {delete process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS;}
+});
+
+test('A missing API recipient retries independently and repeated requests return the same run',async()=>{
+ const canvas=fixture('api_retry',{nodes:[node('entry','entry'),node('update','update',{updates:[{id:'sku',attribute:'sku',action:'update',value:'{{context.${sku}}}',personalize:true}]})],edges:[['entry','update']]});
+ store.updateCanvas(canvas.id,{wizard:{...canvas.wizard,entry:{...canvas.wizard.entry,type:'api'}}});
+ const at='2026-12-12T00:00:00.000Z',recipient={userId:'created_later',context:{sku:'LATE'}};
+ store.launchCanvasGraph(canvas.id,{at});
+ const pending=store.triggerCanvasRecipients(canvas.id,[recipient],{},'pending-user',at);
+ assert.equal(pending.recipients[0].status,'pending');
+ store.applyProfileRows([{external_id:recipient.userId,country:'US',attributes:{workspaceId:'api_retry'}}],'api_retry');
+ await store.processCanvasRuntime('2026-12-12T00:01:30.000Z');
+ const entered=store.triggerCanvasRecipients(canvas.id,[recipient],{},'pending-user',at);
+ assert.equal(entered.recipients[0].status,'entered');
+ assert.equal(store.getUser(recipient.userId).attributes.sku,'LATE');
+ assert.equal(store.triggerCanvasRecipients(canvas.id,[recipient],{},'pending-user',at).id,entered.id);
+});
+
+test('Connected Content retries only the affected enrollment and abandons that Context after five retries',async t=>{
+ const workspace='lookup_retry',userId=workspace+'_user';
+ const at='2026-12-12T03:00:00.000Z';
+ const canvas=fixture(workspace,{nodes:[node('entry','entry'),node('data','context',{contextVariables:[
+  {id:'data',name:'data',type:'Object',value:'{% connected_content https://1.1.1.1/{{context.${sku}}} :retry :save data %}{{ data | as_json_string }}'},
+ ]}),node('updated','update',{attribute:'product_lookup_done',value:'true'})],edges:[['entry','data'],['data','updated']]});
+ const healthy=userId+'_healthy';
+ store.applyProfileRows([{external_id:healthy,country:'US',attributes:{workspaceId:workspace}}],workspace);
+ store.updateCanvas(canvas.id,{wizard:{...canvas.wizard,entry:{...canvas.wizard.entry,type:'api'}}});
+ store.launchCanvasGraph(canvas.id,{at});
+ process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS='1.1.1.1';
+ const requests=[];
+ t.mock.method(globalThis,'fetch',async url=>{
+  const path=new URL(url).pathname;
+  requests.push(path);
+  return path==='/OK'?Response.json({stock:1}):new Response('retry',{status:503});
+ });
+ try{
+  const result=store.triggerCanvasRecipients(canvas.id,[{userId,context:{sku:'RETRY'}},{userId:healthy,context:{sku:'OK'}}],{},'cc-retry',at);
+  assert.equal(result.entered,2);
+  await store.processCanvasRuntime(at);
+  assert.equal(store.getUser(healthy).attributes.product_lookup_done,true);
+  assert.equal(store.getUser(userId).attributes.product_lookup_done,undefined);
+  for(const second of [2,6,14,30,62])await store.processCanvasRuntime(new Date(Date.parse(at)+second*1000).toISOString());
+  assert.equal(requests.filter(path=>path==='/RETRY').length,6);
+  assert.equal(requests.filter(path=>path==='/OK').length,1);
+  assert.equal(store.getUser(userId).attributes.product_lookup_done,undefined);
+  assert.equal(store.getCanvasWorkspace(canvas.id).runs.find(run=>run.id===result.id)?.completed,2);
+ }finally{delete process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS;}
+});
+
+test('Versioned Canvas and Campaign share eligible Connected Content results and emit cache diagnostics',async t=>{
+ const at='2026-12-12T11:00:00.000Z',ws='cc_cache_v3';
+ const source='{% connected_content https://1.1.1.1/shared :cache_max_age 300 :save product %}{{ product.name }}';
+ const graph={nodes:[node('entry','entry'),node('lookup','context',{contextVariables:[{id:'name',name:'product_name',type:'String',value:source}]}),node('send','message',{channel:'push',subject:'Stock',message:'{{context.${product_name}}}'})],edges:[['entry','lookup'],['lookup','send']]};
+ const canvas=fixture(ws,graph);
+ process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS='1.1.1.1';
+ let requests=0;
+ t.mock.method(globalThis,'fetch',async()=>Response.json({name:`Product ${++requests}`}));
+ try{
+  store.launchCanvasGraph(canvas.id,{at});
+  await store.processCanvasRuntime(at);
+  const campaign=store.upsertCampaign({id:'cmp_cc_v3',name:'Product',channel:'push',subject:'Stock',body:source,config:{workspaceId:ws,controlGroup:0}});
+  await store.launchCampaign(campaign.id,undefined,undefined,undefined,undefined,undefined,{jobId:'cc_test',at});
+  assert.equal(requests,1);
+  const facts=store.activityLog(1000).filter(row=>row.campaign_id===campaign.id&&row.event_type==='prepared');
+  assert.equal(JSON.parse(facts[0].data_json).message.platforms[0].body,'Product 1');
+  const lookup=store.listResources('canvas-runtime-state').find(row=>row.data.kind==='connected-content'&&row.data.canvasId===canvas.id);
+  assert.equal(lookup.data.cache,'miss');
+ }finally{delete process.env.CANVAS_CONNECTED_CONTENT_ALLOWED_HOSTS;}
+});
+
+test('Temporary promotion inventory exhaustion schedules isolated step retries and assigns one replenished code',async()=>{
+ const at='2026-12-12T12:10:00.000Z',ws='promotion_retry_v3',recipient=ws+'_user';
+ const list=store.createResource({name:'Launch codes',type:'promotion-codes',status:'Active',data:{workspaceId:ws,codes:[]}});
+ const graph={nodes:[node('entry','entry'),node('context','context',{contextVariables:[
+  {id:'code',name:'code',type:'String',value:"{% promotion_code 'Launch codes' %}"},
+ ]}),node('update','update',{updates:[{id:'code',attribute:'promo',action:'update',personalize:true,value:'{{context.${code}}}'}]})],
+ edges:[['entry','context'],['context','update']]};
+ const canvas=fixture(ws,graph),run=store.launchCanvasGraph(canvas.id,{at});
+ const job=()=>store.listResources('canvas-runtime-state').find(row=>row.data.kind==='step-retry'&&row.data.runId===run.id);
+ assert.equal(job().status,'Pending');
+ assert.equal(job().data.failures,1);
+ await store.processCanvasRuntime('2026-12-12T12:10:02.000Z');
+ assert.equal(job().data.failures,2);
+ store.updateResource(list.id,{data:{...list.data,codes:['PROMO-1']}});
+ await Promise.all([store.processCanvasRuntime('2026-12-12T12:10:06.000Z'),store.processCanvasRuntime('2026-12-12T12:10:06.000Z')]);
+ assert.equal(job().status,'Completed');
+ assert.equal(store.getUser(recipient).attributes.promo,'PROMO-1');
+ assert.equal(store.listResources('promotion-code-allocations').filter(row=>row.data.listId===list.id).length,1);
+});
+
+test('In-flight v2 messages retain the snapshot and unevaluated v3 messages use a published edit',async()=>{
+ const graph={nodes:[node('entry','entry'),node('delay','delay',{durationHours:1}),node('push','message',{channel:'push',subject:'Old',message:'Original'})],edges:[['entry','delay'],['delay','push']]};
+ const legacy=fixture('mixed_versions_v2',graph),current=fixture('mixed_versions_v3',graph);
+ const at='2026-12-12T13:00:00.000Z';
+ process.env.BRAZE_CANVAS_RUNTIME_VERSION='2';
+ try{store.launchCanvasGraph(legacy.id,{at});}finally{delete process.env.BRAZE_CANVAS_RUNTIME_VERSION;}
+ store.launchCanvasGraph(current.id,{at});
+ for(const canvas of [legacy,current]){
+  const changed=structuredClone(graph);
+  changed.nodes[2].config.message='Edited';
+  store.saveCanvasGraph(changed,undefined,canvas.id);
+ }
+ await store.processCanvasRuntime('2026-12-12T14:00:00.000Z');
+ const text=canvas=>JSON.parse(store.activityLog(1000).find(row=>row.campaign_id===canvas.id&&row.event_type==='prepared').data_json).message.platforms[0].body;
+ assert.equal(text(legacy),'Original');
+ assert.equal(text(current),'Edited');
+});
+
+test('The thirteenth failed node retry terminates only the affected enrollment',async()=>{
+ const workspace='retry_exhaustion_v3',at='2026-12-12T16:00:00.000Z';
+ store.createResource({name:'Out of codes',type:'promotion-codes',status:'Active',data:{workspaceId:workspace,codes:[]}});
+ const graph={nodes:[node('entry','entry'),node('user_update','update',{updates:[
+  {id:'code',action:'update',attribute:'promo',personalize:true,value:"{% promotion_code 'Out of codes' %}"},
+ ]})],edges:[['entry','user_update']]};
+ const canvas=fixture(workspace,graph),run=store.launchCanvasGraph(canvas.id,{at});
+ const status=()=>store.listResources('canvas-runtime-state').find(row=>row.data.kind==='step-retry'&&row.data.runId===run.id);
+ for(let retry=1;retry<=13;retry++){
+  assert.equal(status().status,'Pending');
+  await store.processCanvasRuntime(status().data.dueAt);
+ }
+ assert.equal(status().status,'Exhausted');
+ assert.equal(status().data.failures,14);
+ assert.equal(store.getUser(workspace+'_user').attributes.promo,undefined);
+ assert.equal(store.getCanvasWorkspace(canvas.id).runs.find(item=>item.id===run.id).completed,1);
 });

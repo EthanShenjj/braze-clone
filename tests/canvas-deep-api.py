@@ -1,5 +1,6 @@
 """Deep Canvas acceptance. All writes and controlled time use a disposable local DB."""
 import json, os, sqlite3, uuid
+from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 base=os.environ.get('BASE_URL','http://127.0.0.1:3221')
@@ -18,6 +19,7 @@ users=[{'id':prefix+'_us','email':prefix+'_us@example.test','country':'US'}, {'i
 api('/api/users','POST',{'rows':users})
 db=sqlite3.connect(database)
 def clock(at):
+    Path(os.environ['AUDIT_CLOCK_FILE']).write_text(at)
     db.execute("INSERT INTO demo_state VALUES ('simulated_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(at,));db.commit()
 def attributes(id,patch):
     value=json.loads(db.execute('SELECT attributes_json FROM users WHERE id=?',(id,)).fetchone()[0]);value.update(patch)
@@ -35,7 +37,7 @@ def configure(label,journey,ids=None,workspace='local',conversion=None):
     if conversion is not None:wizard['conversionEvents']=conversion
     configured=api('/api/canvases/'+result['id'],'PATCH',{'workspaceId':workspace,'wizard':wizard,'updatedAt':saved['updatedAt']})
     return result['id'],configured
-def launch(id): return api('/api/canvases/'+id+'/launch','POST',{},201)
+def launch(id,workspace='local'): return api('/api/canvases/'+id+'/launch?workspaceId='+workspace,'POST',{},201)
 def attrs(id): return json.loads(db.execute('SELECT attributes_json FROM users WHERE id=?',(id,)).fetchone()[0])
 validation={'deliveryValidationEnabled':True,'deliveryFilterGroups':[{'id':'g','operator':'AND','exclude':False,'rules':[{'id':'country','field':'country','operator':'equals','value':'US'}]}]}
 clock('2026-12-10T12:00:00.000Z')
@@ -74,8 +76,8 @@ space=api('/api/resources/workspaces','POST',{'name':prefix+' scoped','status':'
 scoped=[{'id':prefix+'_scoped','email':prefix+'_scoped@example.test','workspaceId':space}, {'id':prefix+'_popular','email':prefix+'_popular@example.test','workspaceId':space,'best_send_hour':'16'}]
 api('/api/users','POST',{'rows':scoped,'workspaceId':space})
 clock('2026-12-13T12:00:00.000Z')
-id,_=configure('popular scoped',graph({'intelligentTiming':True},'deep_popular'),[scoped[0]['id']],space);assert launch(id)['messages']==0
-assert api('/api/canvases/'+id)['runs'][0]['nextDueAt']=='2026-12-13T16:00:00.000Z'
+id,_=configure('popular scoped',graph({'intelligentTiming':True},'deep_popular'),[scoped[0]['id']],space);assert launch(id,space)['messages']==0
+assert api('/api/canvases/'+id+'?workspaceId='+space)['runs'][0]['nextDueAt']=='2026-12-13T16:00:00.000Z'
 # Optimizer editor data and typed conversion properties persist without claiming an AI provider exists.
 components=[{'id':'subject','type':'Subject','variants':[{'id':'a','value':'Hello {{first_name}}'},{'id':'b','value':'Welcome'}]}]
 journey={'nodes':[node('entry','entry'),node('optimizer','optimizer',{'channel':'email','optimizerComponents':components,'optimizationEvent':'clicks','subject':"{% message_component 'Subject' %}",'message':'<p>Welcome</p>'})],'edges':[['entry','optimizer']]}
@@ -84,7 +86,12 @@ id,_=configure('optimizer persistence',journey,conversion=conversions)
 loaded=api('/api/canvases/'+id);assert loaded['graph']['nodes'][1]['config']['optimizerComponents']==components
 assert loaded['canvas']['wizard']['conversionEvents'][0]['propertyFilters']==conversions[0]['propertyFilters']
 assert loaded['canvas']['wizard']['conversionEvents'][1]['appIds']==['web-app']
-blocked=api('/api/canvases/'+id+'/launch','POST',{},422);assert 'optimizer' in str(blocked).lower() or 'provider' in str(blocked).lower(),blocked
+run=launch(id)
+assert run['messages']==run['completed']==2,run
+selections=[json.loads(row[0]) for row in db.execute("SELECT data_json FROM resources WHERE type='canvas-runtime-state' AND json_extract(data_json,'$.kind')='optimizer-selection' AND json_extract(data_json,'$.canvasId')=?",(id,))]
+assert len(selections)==2 and all(row['selections']['subject'] in {'a','b'} for row in selections),selections
+assert all(row['status']=='exploring' and row['exposures']==0 for row in selections),selections
+assert db.execute("SELECT count(*) FROM message_events WHERE campaign_id=? AND event_type='prepared'",(id,)).fetchone()[0]==2
 for resource in ['canvas-send-time','canvas-context']:
     api('/api/resources/'+resource,'POST',{'name':'forged','data':{}},400)
     api('/api/resources/'+resource,'PATCH',{'id':'forged','data':{}},400)
@@ -104,4 +111,4 @@ action_id,_=configure('action subtype persistence',action_graph)
 assert api('/api/canvases/'+action_id)['graph']['nodes'][1]['config']['paths'][0]['triggers']==triggers
 with open('/private/tmp/canvas-deep-fixtures.json','w') as file:json.dump({'canvasId':optimizer_id,'actionCanvasId':action_id,'workspaceId':space,'prefix':prefix,'users':[row['id'] for row in users]},file)
 db.close()
-print('PASS: exit/skip advancement, delayed audience revalidation, persisted optimal time resume, user-local fallback, workspace-isolated popular fallback, optimizer and conversion full-state reload, provider launch guard, runtime record write guards, workspace-scoped event properties and Action Paths subtype reload.')
+print('PASS: exit/skip advancement, delayed audience revalidation, persisted optimal time resume, user-local fallback, workspace-isolated popular fallback, optimizer and conversion full-state reload, local Optimizer choice and prepared messages, runtime record write guards, workspace-scoped event properties and Action Paths subtype reload.')

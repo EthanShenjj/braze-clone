@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import sanitizeHtml from "sanitize-html";
-import { applyProfileRows, approvalFingerprint, createResource, getCampaign, getResource, getUser, listCampaigns, listCanvases, listResources, queryWorkspaceMessageEvents, trackProfileEvent, updateResource, userFeatureFlags, workspaceAudit, workspaceEventRows, workspaceUsage, workspaceTransaction, workspaceLandingLeadByEmail, calendarMessageMetrics, type ResourceRecord } from "./braze-store";
+import { applyProfileRows, approvalFingerprint, createResource, getCampaign, getResource, getUser, listCampaigns, listCanvases, listResources, queryWorkspaceMessageEvents, trackProfileEvent, updateResource, userFeatureFlags, workspaceAudit, workspaceEventRows, workspacePerformanceOverview, workspaceUsage, workspaceTransaction, workspaceLandingLeadByEmail, calendarMessageMetrics, type ResourceRecord } from "./braze-store";
 import { evaluateFlag, objectValue, transformPayload, validateModule, WorkspaceValidationError } from "./workspace-modules";
 import { issueIntegrationKey, listIntegrationKeys, revokeIntegrationKey } from "./integration-auth";
 import { variantsFor } from "./in-app-model";
@@ -10,6 +10,8 @@ import type { CalendarItem } from "./content-calendar-model";
 import { landingSurveyAnswers, publishedLandingData, type LandingQuestion } from "./landing-page-model";
 
 const resourceScope = (row: ResourceRecord) => String(row.data.workspaceId ?? "local");
+
+import { nativePushCapabilities } from "./native-push";
 
 export function workspaceSnapshot(module: string, params: URLSearchParams) {
   const workspaceId = params.get("workspaceId") ?? "local";
@@ -70,13 +72,15 @@ export function workspaceSnapshot(module: string, params: URLSearchParams) {
     }
     return { entries: [...campaignSurveys, ...canvasSurveys], responses, landingResponses };
   }
-  if (module === "events") return { data: workspaceEventRows().filter(row => !params.get("user") || String(row.user_id).includes(params.get("user")!)), userEvents: listResources("user-events"), audit: workspaceAudit(500) };
+  if (module === "events") {
+    const scope=params.get('workspaceId')??params.get('workspace')??'local';
+    return { data: workspaceEventRows(10000,scope).filter(row => !params.get("user") || String(row.user_id).includes(params.get("user")!)), userEvents: listResources("user-events").filter(r=>String(r.data.workspaceId??"local")===scope), audit: workspaceAudit(500).filter(r=>String(JSON.parse(r.detail_json).workspaceId??"local")===scope) }; }
   if (module === "usage") return { usage: workspaceUsage(), plan: "Local workspace", externalBilling: false };
-  if (module === "performance") return { usage: workspaceUsage(), userEvents: listResources("user-events"), audit: workspaceAudit(10000), apps: listResources("app-settings") };
+  if (module === "performance") return workspacePerformanceOverview(workspaceId, params);
   if (module === "approvals") return { settings: listResources("approval-workflow")[0] ?? null, requests: listResources("approval-requests"), campaigns: listCampaigns({ limit: 1000, status: "All" }).data, canvases: listCanvases() };
   if (module === "diagnostics") {
     const page = queryWorkspaceMessageEvents(workspaceId, params);
-    return { ...page, issues: page.data.filter(row => ["failed", "unreachable", "suppressed", "deferred", "frequency_capped"].includes(String(row.event_type))), credentials: { apns: Boolean(process.env.APNS_KEY), fcm: Boolean(process.env.FCM_SERVICE_ACCOUNT), webPush: Boolean(process.env.WEB_PUSH_PRIVATE_KEY), ai: Boolean(process.env.WORKSPACE_AI_ENDPOINT && process.env.WORKSPACE_AI_API_KEY) } };
+    return { ...page, issues: page.data.filter(row => ["failed", "unreachable", "suppressed", "deferred", "frequency_capped"].includes(String(row.event_type))), credentials: { ...nativePushCapabilities(workspaceId), ai: Boolean(process.env.WORKSPACE_AI_ENDPOINT && process.env.WORKSPACE_AI_API_KEY) } };
   }
   if (module === "flag-evaluation") {
     const user = getUser(params.get("userId") ?? ""); if (!user || String(user.attributes.workspaceId ?? user.attributes.workspace_id ?? "local") !== workspaceId) throw new WorkspaceValidationError("Select an existing user from this workspace.");
@@ -112,21 +116,36 @@ export async function workspaceAction(module: string, input: Record<string, unkn
     return trackProfileEvent({ userId: String(input.userId ?? ""), name: String(input.name ?? ""), properties, ...(input.productId ? { productId: String(input.productId), price: Number(input.price), quantity: Number(input.quantity ?? 1), currency: String(input.currency ?? "USD") } : {}) });
   }
   if (module === "cloud-data-ingestion" && ["validate", "sync"].includes(action)) {
-    const record = requireResource(input.id, module); const rows = record.data.rows as Array<Record<string, unknown>>;
+    const record = requireResource(input.id, module);
+    const workspaceId = resourceScope(record);
+    if (String(input.workspaceId ?? "local") !== workspaceId) throw new WorkspaceValidationError("Choose an integration from this workspace.");
+    const rows = record.data.rows as Array<Record<string, unknown>>;
     if (record.status === "Paused") throw new WorkspaceValidationError("Resume this integration before syncing.");
     if (!rows?.length) throw new WorkspaceValidationError("Source contains no rows.");
-    for (const row of rows) if (typeof (row.external_id ?? row.id) !== "string") throw new WorkspaceValidationError("Each source row needs an external_id.");
+    for (const row of rows) if (!row || typeof (row.external_id ?? row.id) !== "string") throw new WorkspaceValidationError("Each source row needs an external_id.");
     if (action === "validate") return { valid: true, rows: rows.length, preview: rows.slice(0, 10), connectionTested: false };
-    const startedAt = new Date().toISOString();
-    let result: unknown;
-    if (record.data.dataType === "User attributes") result = applyProfileRows(rows);
-    else {
-      const events = rows.map(row => { const id = String(row.external_id ?? row.id); if (!getUser(id)) throw new WorkspaceValidationError(`User ${id} does not exist. Sync attributes first.`); if (!row.name && !row.product_id) throw new WorkspaceValidationError("Each event needs name or product_id."); return row; });
-      result = workspaceTransaction(() => ({ processed: events.map(row => trackProfileEvent({ userId: String(row.external_id ?? row.id), name: String(row.name ?? "purchase"), properties: objectValue(row.properties), ...(row.product_id ? { productId: String(row.product_id), price: Number(row.price ?? 0), quantity: Number(row.quantity ?? 1), currency: String(row.currency ?? "USD") } : {}) })).length }));
-    }
-    const run = createResource({ type: "ingestion-runs", name: record.name, status: "Completed", data: { integrationId: record.id, startedAt, result, mode: "Manual source rows" } });
-    updateResource(record.id, { data: { ...record.data, lastSync: startedAt } }, record.updatedAt);
-    return run;
+    return workspaceTransaction(() => {
+      const startedAt = new Date().toISOString();
+      let result: unknown;
+      if (record.data.dataType === "User attributes") result = applyProfileRows(rows, workspaceId);
+      else {
+        for (const row of rows) {
+          const id = String(row.external_id ?? row.id);
+          const user = getUser(id);
+          if (!user || String(user.attributes.workspaceId ?? user.attributes.workspace_id ?? "local") !== workspaceId) {
+            throw new WorkspaceValidationError("A source row refers to a user outside this workspace. Sync attributes first.");
+          }
+          if (!row.name && !row.product_id) throw new WorkspaceValidationError("Each event needs name or product_id.");
+          trackProfileEvent({ userId: id, name: String(row.name ?? "purchase"), properties: objectValue(row.properties),
+            ...(row.product_id ? { productId: String(row.product_id), price: Number(row.price ?? 0), quantity: Number(row.quantity ?? 1), currency: String(row.currency ?? "USD") } : {}) });
+        }
+        result = { processed: rows.length };
+      }
+      const run = createResource({ type: "ingestion-runs", name: record.name, status: "Completed",
+        data: { integrationId: record.id, startedAt, result, mode: "Manual source rows", workspaceId } });
+      updateResource(record.id, { data: { ...record.data, lastSync: startedAt } }, record.updatedAt);
+      return run;
+    });
   }
   if (module === "data-transformation" && ["preview", "apply"].includes(action)) {
     const record = requireResource(input.id, module); const payload = input.payload ?? record.data.samplePayload; const result = transformPayload(record.data, payload);
@@ -150,14 +169,16 @@ export async function workspaceAction(module: string, input: Record<string, unkn
   });
   if (["currents", "data-sharing"].includes(module) && action === "export") {
     const record = requireResource(input.id, module);
+    const workspaceId = resourceScope(record);
+    if (String(input.workspaceId ?? "local") !== workspaceId) throw new WorkspaceValidationError("Choose an export configuration from this workspace.");
     const datasets = Array.isArray(record.data.datasets) ? record.data.datasets as string[] : ["message_events"];
     const selectedEvents = Array.isArray(record.data.events) ? record.data.events as string[] : [];
     const payload: Record<string, unknown> = {};
-    if (module === "currents" || datasets.includes("message_events")) payload.message_events = workspaceEventRows().filter(e => module !== "currents" || selectedEvents.includes(String(e.event_type)));
-    if (datasets.includes("user_events")) payload.user_events = listResources("user-events");
-    if (datasets.includes("campaigns")) payload.campaigns = listCampaigns({ limit: 1000, status: "All" }).data;
+    if (module === "currents" || datasets.includes("message_events")) payload.message_events = workspaceEventRows(10000, workspaceId).filter(e => module !== "currents" || selectedEvents.includes(String(e.event_type)));
+    if (datasets.includes("user_events")) payload.user_events = listResources("user-events").filter(row => resourceScope(row) === workspaceId);
+    if (datasets.includes("campaigns")) payload.campaigns = listCampaigns({ limit: 1000, status: "All", workspaceId }).data;
     const exportedAt = new Date().toISOString();
-    createResource({ type: "exports-log", name: `${record.name} export`, status: "Completed", data: { sourceId: record.id, exportedAt, payload, rowCount: Object.values(payload).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0), destination: "Download" } });
+    createResource({ type: "exports-log", name: `${record.name} export`, status: "Completed", data: { sourceId: record.id, workspaceId, exportedAt, payload, rowCount: Object.values(payload).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0), destination: "Download" } });
     updateResource(record.id, { data: { ...record.data, lastExport: exportedAt } }, record.updatedAt);
     return payload;
   }
@@ -187,7 +208,8 @@ export async function workspaceAction(module: string, input: Record<string, unkn
   if (module === "exports" && action === "create") {
     const allowed = ["message_events", "campaigns", "user_events"];
     if (!allowed.includes(String(input.dataset))) throw new WorkspaceValidationError("Select an export dataset.");
-    const payload = input.dataset === "campaigns" ? listCampaigns({ limit: 1000, status: "All" }).data : input.dataset === "user_events" ? listResources("user-events") : workspaceEventRows();
+    const exportWorkspace=String(input.workspaceId??'local');
+    const payload = input.dataset === "campaigns" ? listCampaigns({ limit: 1000, status: "All",workspaceId:exportWorkspace }).data : input.dataset === "user_events" ? listResources("user-events").filter(r=>String(r.data.workspaceId??'local')===exportWorkspace) : workspaceEventRows(10000,exportWorkspace);
     return createResource({ type: "exports-log", name: `${input.dataset} export`, status: "Completed", data: { dataset: input.dataset, payload, rowCount: payload.length, exportedAt: new Date().toISOString() } });
   }
   throw new WorkspaceValidationError("This action is not supported.");

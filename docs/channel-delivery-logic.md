@@ -40,7 +40,7 @@ sequenceDiagram
 {"from":"offers@example.com","subject":"Your September offer","html":"<h1>Hello {{first_name}}</h1>","subscription_group":"promotional"}
 ```
 
-打开事件受客户端缓存、隐私保护和图片加载影响，不能当作准确的阅读量。常见失败包括域名未验证、退信、邮件地址无效和收件人退订。本地演示只更新消息事件，不发送 SMTP 请求。
+打开事件受客户端缓存、隐私保护和图片加载影响，不能当作准确的阅读量。常见失败包括域名未验证、退信、邮件地址无效和收件人退订。配置 Resend 后可发送邮件。独立的交易邮件 API 使用已批准模板、幂等队列和签名回调，详见 [原生渠道接入](./native-messaging.md)。
 
 ## Mobile / Web Push
 
@@ -50,7 +50,7 @@ sequenceDiagram
 {"title":"Your offer is here","body":"Tap to unlock 20% off","deep_link":"myapp://offers/september","ttl_seconds":86400}
 ```
 
-Token 失效必须回写并停止继续使用。前台展示、打开、影响打开等事件由 SDK 或应用回传。本地 demo 以 `sent / delivered / open` 合成事件表现，不连接 APNs、FCM 或浏览器 Push 服务。
+配置凭证后，Push 可以通过 APNs、FCM 或浏览器 Push 服务发送。收到无效 Token 的平台响应时，系统移除该注册。消息展示和打开由 SDK 或浏览器 Service Worker 回传，同时保留与平台接收状态各自对应的事件。详见 [原生渠道接入](./native-messaging.md)。
 
 ## In-app message、Content Cards 与 Banners
 
@@ -64,11 +64,23 @@ Token 失效必须回写并停止继续使用。前台展示、打开、影响�
 
 HTML In-app message 和 Banner 存在脚本执行风险。官方 Web SDK 默认限制用户提供 JavaScript 与 HTML 交互行为；生产实现须净化 HTML、限制 URL Scheme，并对自定义事件采用白名单。本地演示只渲染安全的固定预览片段。
 
+## 多次发送 Campaign 的转化优化
+
+在 Campaign 的 **Target Audiences → A/B Testing** 打开 **Optimize for conversions**。Email、Push、SMS、WhatsApp、LINE、IAM、Content Card 和 Banner 可在各自支持的循环、行为触发或 API 触发排期下使用转化优化。开启时需要至少两个有流量的变体、有效的主转化事件以及至少 24 小时的再资格窗口。手动比例作为初始分配，对照组在调权过程中保持固定。
+
+第一个转化观察窗口结束后，后续发送时按 12 小时的间隔复查。每个参与变体至少积累 20 个已完成转化观察窗口的发送，之后才开始调权。算法对主转化率做贝叶斯平滑，并将实验组流量的 10% 均分给仍在运行的变体，继续采集观察。Campaign Analytics 展示当前权重、计入的样本、主转化及复查时间。
+
+投递连接器在确认送达后可向 `/api/campaigns/{id}/events` 报告 `sent` 或 `delivered`，并在 `attributes.dispatchId` 回传请求的 `Idempotency-Key`，或者在 `attributes.providerId` 回传投递响应的供应商 ID。SDK 渠道以实际展示回执为依据。测试、模拟和单纯收到供应商接收状态的消息不进入调权样本。变体内容或起始分配改变后，从新的发送中重新收集样本。
+
 ## SMS、MMS、RCS、WhatsApp 与 LINE
 
 SMS/MMS/RCS 需要号码、发送池或 Sender，订阅组和地区合规配置。字符编码决定分段：GSM-7 与 UCS-2 的单段长度不同，媒体会走 MMS 或 RCS 支持的通道。运营商回执通常包含 accepted、delivered、failed、rejected，退订关键字必须立即更新用户订阅状态。
 
-WhatsApp 使用 Business Account、号码和 Meta 审批模板。模板有语言、参数、媒体和按钮；营销类内容在允许的会话或模板规则内发送。LINE 使用 Official Account、用户映射和渠道凭证，支持文本、图片、卡片等消息。两者的真实配置都包含供应商认证与审核；本项目只展示字段和模拟状态，不保存或传输凭证。
+WhatsApp 使用 Business Account、号码和 Meta 审批模板。模板有语言、参数、媒体和按钮；营销类内容在允许的会话或模板规则内发送。LINE 使用 Official Account、用户映射和渠道凭证，支持文本、图片、卡片等消息。WhatsApp Campaign 按变体检查订阅组，Canvas 按 Message 步骤检查订阅组。Meta Cloud API 按工作区和订阅组选择直连号码，并用签名回调记录送达和已读状态。未配置直连发送方的工作区可使用通用投递连接器，通过 `subscriptionGroupId` 选择号码。详见 [原生渠道接入](./native-messaging.md)。
+
+LINE 直连可在服务端用 `LINE_CHANNEL_ACCESS_TOKENS` 配置 JSON 对象，键为订阅组 ID，值为该 Official Account 的访问令牌。启用映射时，未配置的组通过已配置的通用连接器投递，或者在运行记录中返回未配置发送方。旧部署可继续使用 `LINE_CHANNEL_ACCESS_TOKEN` 绑定单个账号。
+
+Email 直连 Resend 时，使用了 IP Pool 或 Extras 的邮件通过已配置的通用连接器投递。连接器需支持相应字段。
 
 ## Webhook
 

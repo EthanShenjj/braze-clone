@@ -48,4 +48,11 @@ BASE_URL=http://127.0.0.1:3001 python3 tests/whatsapp-api.py
 BASE_URL=http://127.0.0.1:3001 python3 tests/whatsapp-media-api.py
 ```
 
-覆盖自建模板注册与审批状态、必填变量、Liquid 和兜底、按钮参数、回复选项、逐用户测试渲染、订阅组校验及关闭会话窗口的 Canvas 发布拦截。测试只产生本地模拟记录。Canvas 中新增 Message → WhatsApp 即可编辑，Done 回填节点后使用 Canvas Save 保存。已完成原站授权采集与并排视觉对照，报告见 `docs/whatsapp-reference/qa.md`。Canvas 编辑器覆盖模板列表、8 种响应布局入口、Carousel 卡片、媒体库和预览链接；Flow 与 Product 按未配置状态展示。媒体上传与预览快照有独立 HTTP 回归。
+覆盖自建模板注册与审批状态、必填变量、Liquid 和兜底、按钮参数、回复选项、逐用户测试渲染、订阅组校验及 Canvas 对关闭会话窗口的逐用户发送拦截。测试只产生本地模拟记录。Canvas 中新增 Message → WhatsApp 即可编辑，Done 回填节点后使用 Canvas Save 保存。已完成原站授权采集与并排视觉对照，报告见 `docs/whatsapp-reference/qa.md`。Canvas 编辑器覆盖模板列表、8 种响应布局入口、Carousel 卡片、媒体库和预览链接；Flow 与 Product 按未配置状态展示。媒体上传与预览快照有独立 HTTP 回归。
+
+
+## 隔离的 HTTP 交付回归
+
+为每个 HTTP 脚本启动独立的本地服务并设置一个临时 `BRAZE_DATABASE_PATH`。Canvas 时间测试使用 `AUDIT_CLOCK_FILE`，通过 `NODE_OPTIONS` 预加载 `tests/fixtures/channel-http-runtime.cjs`。脚本会写入自己的时钟文件和临时数据库。
+
+频控、全局对照组和工作区运行测试需要模拟供应商回执。为服务器和 Canvas Worker 预加载同一个测试模块，将 `MESSAGE_DELIVERY_ENDPOINT` 设为 `https://braze-provider-fixture.invalid/`，并在隔离环境启用 `MESSAGE_DELIVERY_ENABLED`。测试模块拦截该地址并返回回执，其余外部请求会被拒绝。

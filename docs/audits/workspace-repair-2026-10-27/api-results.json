@@ -1,5 +1,5 @@
 {
-  "passed": 42,
+  "passed": 44,
   "checks": [
     "feature rule applies to matching user",
     "feature fallback excludes unmatched user",
@@ -32,13 +32,15 @@
     "SDK returns feature flag and banner payloads",
     "first targeted push is delivered",
     "matching channel frequency cap is enforced",
-    "push frequency cap does not suppress another channel",
+    "push frequency cap does not suppress SDK Content Cards",
     "workspace rate limit defers excess deliveries",
     "feature experiment assigns targeted user",
     "SDK returns active experiment assignment",
     "stopping experiment restores global flag rule",
     "multichannel creates and executes both selected channel drafts",
     "relaunching active multichannel campaign is idempotent",
+    "LINE fixture creates an active subscription group",
+    "LINE fixture opts in the sample profile",
     "LINE image-only campaign compiles and executes",
     "promotion-code email compiles for both recipients",
     "promotion codes are unique per recipient",

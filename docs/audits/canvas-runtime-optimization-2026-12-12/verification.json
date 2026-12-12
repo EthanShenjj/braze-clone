@@ -1,0 +1,219 @@
+{
+  "node": {
+    "version": "22.22.3",
+    "total": 939,
+    "passed": 939,
+    "failed": 0,
+    "skipped": 0
+  },
+  "reference_observations": {
+    "matched": 64,
+    "different": 0,
+    "fixed": 42,
+    "preserved_controls": 22
+  },
+  "python": {
+    "passed": 5,
+    "failed": 0
+  },
+  "production_build": {
+    "version": "Next.js 16.3.5",
+    "status": "passed"
+  },
+  "http": [
+    {
+      "test": "audience-full-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.672
+    },
+    {
+      "test": "audience-system-api.py",
+      "status": "passed",
+      "elapsed_seconds": 5.925
+    },
+    {
+      "test": "campaign-channels-api.py",
+      "status": "passed",
+      "elapsed_seconds": 8.248
+    },
+    {
+      "test": "canvas-deep-api.py",
+      "status": "passed",
+      "elapsed_seconds": 8.328
+    },
+    {
+      "test": "canvas-fidelity-api.py",
+      "status": "passed",
+      "elapsed_seconds": 8.818
+    },
+    {
+      "test": "canvas-management-api.py",
+      "status": "passed",
+      "elapsed_seconds": 9.72
+    },
+    {
+      "test": "canvas-runtime-api.py",
+      "status": "passed",
+      "elapsed_seconds": 41.534
+    },
+    {
+      "test": "canvas-sms-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.407
+    },
+    {
+      "test": "email-preferences-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.04
+    },
+    {
+      "test": "email-preferences-runtime-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.215
+    },
+    {
+      "test": "frequency-capping-api.py",
+      "status": "passed",
+      "elapsed_seconds": 14.065
+    },
+    {
+      "test": "global-control-api.py",
+      "status": "passed",
+      "elapsed_seconds": 100.972
+    },
+    {
+      "test": "in-app-api.py",
+      "status": "passed",
+      "elapsed_seconds": 3.665
+    },
+    {
+      "test": "in-app-schedule-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.945
+    },
+    {
+      "test": "in-app-traditional-api.py",
+      "status": "passed",
+      "elapsed_seconds": 3.99
+    },
+    {
+      "test": "sms-restoration-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.881
+    },
+    {
+      "test": "subscription-safety-api.py",
+      "status": "passed",
+      "elapsed_seconds": 4.794
+    },
+    {
+      "test": "tag-system-api.py",
+      "status": "passed",
+      "elapsed_seconds": 5.249
+    },
+    {
+      "test": "whatsapp-api.py",
+      "status": "passed",
+      "elapsed_seconds": 5.49
+    },
+    {
+      "test": "whatsapp-media-api.py",
+      "status": "passed",
+      "elapsed_seconds": 7.209
+    },
+    {
+      "test": "workspace-api.py",
+      "status": "passed",
+      "elapsed_seconds": 9.73
+    }
+  ],
+  "browser": [
+    {
+      "test": "full-workspace-browser.py",
+      "status": "passed",
+      "elapsed_seconds": 77.107
+    },
+    {
+      "test": "email-personalization-e2e.py",
+      "status": "passed",
+      "elapsed_seconds": 17.741
+    },
+    {
+      "test": "email-mjml-e2e.py",
+      "status": "passed",
+      "elapsed_seconds": 20.049
+    },
+    {
+      "test": "webhook_e2e.py",
+      "status": "passed",
+      "elapsed_seconds": 18.323
+    },
+    {
+      "test": "sms_editor_e2e.py",
+      "status": "passed",
+      "elapsed_seconds": 15.087
+    },
+    {
+      "test": "e2e_smoke.py",
+      "status": "passed",
+      "elapsed_seconds": 22.225
+    },
+    {
+      "test": "workspace-interactions.py",
+      "status": "passed",
+      "elapsed_seconds": 30.166
+    },
+    {
+      "test": "canvas-content-analytics-e2e.py",
+      "status": "passed",
+      "elapsed_seconds": 5.549
+    }
+  ],
+  "browser_coverage": {
+    "pages": 80,
+    "generic": 0,
+    "notFound": [],
+    "httpFailures": [],
+    "consolePages": [],
+    "overflow": [],
+    "channels": 13,
+    "channelFailures": []
+  },
+  "workspace_interactions": {
+    "passed": 7,
+    "failed": [],
+    "responsiveOverflows": []
+  },
+  "global_control_full_size": {
+    "initial_users": 1000,
+    "additional_users": 100,
+    "status": "passed",
+    "elapsed_seconds_including_startup": 100.972,
+    "previous_result": "timeout at 1000; passed with 150 initial users in the preceding audit",
+    "request_times_seconds": {
+      "Campaign launch": [
+        1.951,
+        3.197,
+        1.328,
+        3.417,
+        1.4,
+        1.1,
+        5.829,
+        8.405,
+        17.246,
+        0.557,
+        0.785,
+        1.254
+      ],
+      "Canvas launch": [
+        7.193,
+        21.15,
+        7.45
+      ],
+      "Demo worker advance": [
+        11.46
+      ]
+    },
+    "checks": "stable global membership; Campaign/Canvas holdout; any-tag exemption; active-tag picker; estimates; subscription safety; new users; API exception; pending sends; CSV; lifecycle; concurrency"
+  }
+}

@@ -11,7 +11,7 @@ import { UserEventRecorder } from "./data-workspaces";
 type ModuleProps = { page: string; workspaceId?: string; notify: (message: string) => void };
 export default function ModuleManager({ page, workspaceId = "local", notify }: ModuleProps) {
   const config = workspaceModules[page];
-  const scoped = ["feature-flags", "landing-pages", "surveys", "banners", "banner-placements"].includes(page);
+  const scoped = ["feature-flags", "landing-pages", "surveys", "banners", "banner-placements", "cloud-data-ingestion", "currents", "data-sharing"].includes(page);
   const store = useRows(page, scoped ? workspaceId : undefined);
   const [editing, setEditing] = useState<WorkspaceRow | "new" | null>(null); const [duplicate, setDuplicate] = useState<WorkspaceRow | null>(null);
   const [actionResult, setActionResult] = useState<unknown>(); const [actionTitle, setActionTitle] = useState(""); const [actionError, setActionError] = useState(""); const [busy, setBusy] = useState("");
@@ -62,14 +62,14 @@ export default function ModuleManager({ page, workspaceId = "local", notify }: M
     {page === "technology-partners" && <Tabs values={["Partner Directory", "Integrations"]} value={tab} onChange={setTab}/>}
     {page === "technology-partners" && tab === "Partner Directory" ? <PartnerDirectory onConfigure={name => { setProvider(name); setEditing("new"); }}/>
       : page === "surveys" && (history || surveySource !== "Landing Pages") ? <SurveyLibrary data={surveyLibrary.data} loading={surveyLibrary.loading} error={surveyLibrary.error} responses={history} source={surveySource} workspaceId={workspaceId} responseFilter={responseFilter} clearResponseFilter={() => setResponseFilter(null)} showSurveyResponses={showSurveyResponses}/>
-      : history ? <ModuleRunHistory page={page}/>
+      : history ? <ModuleRunHistory page={page} workspaceId={scoped ? workspaceId : undefined}/>
       : config.singleton ? store.loading ? <Empty>Loading settings…</Empty> : store.error ? <Notice error>{store.error}</Notice> : <Card><ModuleEditor key={store.rows[0]?.updatedAt ?? "initial"} page={page} workspaceId={workspaceId} existing={store.rows[0]} save={store.save} onClose={() => {}} onSaved={() => notify(`${config.title} saved.`)} embedded/></Card>
       : <ResourceTable name={config.title.toLowerCase()} rows={store.rows} columns={config.columns.map(key => ({ key, ...(page === "surveys" && key === "responses" ? { render: (row: WorkspaceRow) => surveyLibrary.data.landingResponses[row.id] ?? 0 } : {}), label: config.fields.find(f => f.key === key)?.label ?? ({ lastSync: "Last sync", publishedAt: "Published at", responses: "Responses", lastRun: "Last run", apiIdentifier: "API identifier", lastExport: "Last export" } as Record<string, string>)[key] ?? key }))} loading={store.loading} error={store.error} onReload={() => { void store.reload(); if (page === "surveys") void surveyLibrary.reload(); }} onOpen={setEditing} actions={rowActions}/>}
     {page === "feature-flags" && <FlagEligibility workspaceId={workspaceId}/>}
     {page === "products" && <UserEventRecorder product/>}
     {page === "push-settings" && <CredentialStatus/>}
     {page === "technology-partners" && <Notice>Credentials are read from the configured server environment. Configuration checks report credential availability; delivery must be verified with the selected provider.</Notice>}
-    {page === "cloud-data-ingestion" && <Notice>“Sync now” processes the source rows supplied with the integration. Scheduled warehouse connectors require a configured external worker; this workspace records manual sync history.</Notice>}
+    {page === "cloud-data-ingestion" && <Notice>Use this section to sync pasted source rows. Configure scheduled warehouse runs in Snowflake integrations.</Notice>}
     {page === "user-management" && <Notice>These dashboard user and permission records are stored in this workspace. Sign-in and invitations require an identity provider; saving a user does not send an invitation email.</Notice>}
     {editing && <Modal title={`${editing === "new" ? "Create" : "Edit"} ${config.singular}`} onClose={() => { setEditing(null); setProvider(""); }}><ModuleEditor page={page} workspaceId={workspaceId} existing={editing === "new" ? undefined : editing} duplicate={duplicate ?? undefined} initialProvider={provider} save={store.save} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setProvider(""); notify(`${config.singular} saved.`); }}/></Modal>}
     {actionResult !== undefined && <Modal title={actionTitle} onClose={() => setActionResult(undefined)}><pre className={styles.code}>{JSON.stringify(actionResult, null, 2)}</pre><button className="secondary" onClick={() => downloadJson(actionTitle, actionResult)}>Download result</button></Modal>}
@@ -234,8 +234,8 @@ function SurveyLibrary({ data, loading, error, source, responses, workspaceId, r
   </>;
 }
 
-function ModuleRunHistory({ page }: { page: string }) {
-  const { rows, loading, error } = useRows(page === "data-transformation" ? "transformation-runs" : "ingestion-runs");
+function ModuleRunHistory({ page, workspaceId }: { page: string; workspaceId?: string }) {
+  const { rows, loading, error } = useRows(page === "data-transformation" ? "transformation-runs" : "ingestion-runs", workspaceId);
   const [selected, setSelected] = useState<WorkspaceRow | null>(null);
   return <><ResourceTable rows={rows} columns={[{ key: "integrationId", label: "Source", render: row => String(row.data.integrationId ?? row.data.transformationId ?? "—") }]} name="runs" loading={loading} error={error} onOpen={setSelected}/>{selected && <Modal title={selected.name} onClose={() => setSelected(null)}><pre className={styles.code}>{JSON.stringify(selected.data, null, 2)}</pre></Modal>}</>;
 }

@@ -3,7 +3,7 @@ import copy
 import json
 from uuid import uuid4
 from urllib.request import urlopen, Request
-from email_preferences_test_helpers import request
+from email_preferences_test_helpers import BASE, request
 
 
 def main():
@@ -61,9 +61,9 @@ def main():
         own_tokens=[row for row in tokens if row['data'].get('userId')==user_id]
         for action, expected in [('unsubscribe','Bye Runtime'),('optIn','Subscribed Runtime')]:
             token=next(row for row in own_tokens if row['data']['action']==action)
-            with urlopen('http://127.0.0.1:3100/email/subscription/'+token['id']) as response:
+            with urlopen(BASE+'/email/subscription/'+token['id']) as response:
                 assert 'Confirm' in response.read().decode()
-            with urlopen(Request('http://127.0.0.1:3100/email/subscription/'+token['id'],data=b'',method='POST')) as response:
+            with urlopen(Request(BASE+'/email/subscription/'+token['id'],data=b'',method='POST')) as response:
                 assert expected in response.read().decode()
             own=request('/api/users?q='+user_id)[1]['data'][0]
             assert own['subscribed']==(action=='optIn')
@@ -72,7 +72,7 @@ def main():
             assert status==200 and 'CUSTOMER '+uid.split('_')[1] in preview['html'] and '{{' not in preview['html'],preview
         status,shared=request('/api/email-preferences/share','POST',{'html':'<h1>Shared</h1><script>alert(1)</script>'})
         assert status==200
-        with urlopen('http://127.0.0.1:3100'+shared['url']) as response:
+        with urlopen(BASE+shared['url']) as response:
             rendered=response.read().decode();assert 'Shared' in rendered and '<script>' not in rendered
         assert request('/api/email-preferences/preview','POST',{'kind':'footer','html':'{% if %}','userId':'user_2'})[0]==400
         print('PASS: enforced sender/BCC, Liquid preview, footer/plaintext, compiled test, aliases, bot reports, resubscription, safe shared preview')

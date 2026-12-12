@@ -1,4 +1,5 @@
 """Frequency-capping acceptance; only runs against a disposable localhost database."""
+import subprocess
 import json, os, sqlite3, uuid
 from datetime import datetime, timezone
 from urllib.request import Request, urlopen
@@ -25,7 +26,7 @@ def save(rules, workspace='local', enabled=True, categories=None):
 old = api('/api/frequency-capping?workspaceId=local')
 saved = save([rule()])
 api('/api/frequency-capping', 'PUT', {'workspaceId': 'local', 'expectedUpdatedAt': old['updatedAt'], 'settings': {'enabled': False, 'rules': [], 'categories': []}}, 409)
-for bad in [[rule(str(i)) for i in range(11)], [rule(type='iam')], [rule(messages=0)], [rule(seconds=31 * 86400)], [rule('duplicate'), rule('duplicate')]]:
+for bad in [[rule(str(i)) for i in range(16)], [rule(type='iam')], [rule(messages=0)], [rule(seconds=31 * 86400)], [rule('duplicate'), rule('duplicate')]]:
     api('/api/frequency-capping', 'PUT', {'workspaceId': 'local', 'expectedUpdatedAt': saved['updatedAt'], 'settings': {'enabled': True, 'rules': bad, 'categories': []}}, 400)
 assert api('/api/frequency-capping?workspaceId=local')['updatedAt'] == saved['updatedAt']
 space = api('/api/resources/workspaces', 'POST', {'name': prefix+' scoped', 'data': {'frequencyCappingRuleLimit': 15}}, 201)['id']
@@ -45,7 +46,7 @@ saved = api('/api/frequency-capping?workspaceId=local')
 assert saved['settings']['rules'][0]['tagId'] == tag['id']
 api('/api/frequency-capping', 'PUT', {'workspaceId': space, 'expectedUpdatedAt': remote['updatedAt'], 'settings': {'enabled': True, 'rules': [rule(tagId=tag['id'])], 'categories': []}}, 400)
 user = prefix+'_user'
-api('/api/users', 'POST', {'rows': [{'id': user, 'email': user+'@example.test', 'timezone': 'UTC'}]})
+api('/api/users', 'POST', {'rows': [{'id': user, 'email': user+'@example.test', 'timezone': 'UTC', 'push_token': 'fixture-device'}]})
 db = sqlite3.connect(database)
 def clock():
     value = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
@@ -64,7 +65,15 @@ def canvas(label, policy=None, count=2):
     api('/api/canvases/'+result['id'], 'PATCH', {'wizard': wizard, 'updatedAt': graph_saved['updatedAt']})
     assert api('/api/canvases/'+result['id'])['canvas']['wizard']['send']['frequencyCapping'] == wizard['send']['frequencyCapping']
     run = api('/api/canvases/'+result['id']+'/launch', 'POST', {}, 201)
-    return result['id'], run
+    assert run['messages']==1 and run['completed']==0,run
+    worker=[os.environ.get('NODE_BINARY','node'),'--conditions=react-server','--experimental-transform-types','--import','./scripts/register-runtime.mjs','./scripts/canvas-worker.mjs','--once']
+    persisted=run
+    for _ in range(count):
+        if persisted['completed']==1:
+            break
+        subprocess.run(worker,check=True,capture_output=True,text=True,timeout=45)
+        persisted=api('/api/canvases/'+result['id'])['runs'][0]
+    return result['id'], persisted
 save([rule()])
 canvas_id, run = canvas('limited')
 assert run['messages'] == 1 and run['completed'] == 1, run

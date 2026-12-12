@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { tagNames, tagParentIsValid, type TagUsage, type WorkspaceTag } from "./tag-model.ts";
+import { editResourceTags, tagNames, tagParentIsValid, type BulkTagMode, type TagUsage, type WorkspaceTag } from "./tag-model.ts";
 
 type Row = { id: string; type: string; name: string; status: string; updated_at: string; data_json: string };
 function jsonData(value: string): Record<string, unknown> {
@@ -11,7 +11,8 @@ const workspace = (value: Record<string, unknown>) => typeof value.workspaceId =
 const stamp = (previous?: string) => new Date(Math.max(Date.now(), previous && Number.isFinite(Date.parse(previous)) ? Date.parse(previous) + 1 : 0)).toISOString();
 const limited = (type: string) => ["campaign", "canvas", "segments"].includes(type);
 const rows = (conn: DatabaseSync, workspaceId?: string) => (conn.prepare("SELECT * FROM resources").all() as Row[]).filter(row => workspaceId === undefined || workspace(data(row)) === workspaceId);
-const registry = (conn: DatabaseSync, workspaceId = "local") => rows(conn, workspaceId).filter(row => row.type === "tag-management");
+const registry = (conn: DatabaseSync, workspaceId = "local") =>
+  (conn.prepare("SELECT * FROM resources WHERE type = 'tag-management'").all() as Row[]).filter(row => workspace(data(row)) === workspaceId);
 let savepointNumber = 0;
 // Savepoints compose with resource transactions, and roll back definitions plus audits together.
 function atomic<T>(conn: DatabaseSync, action: () => T): T {
@@ -114,15 +115,19 @@ function references(conn: DatabaseSync, workspaceId: string): Map<string, TagUsa
   return usages;
 }
 
-export function listTags(conn: DatabaseSync, workspaceId = "local"): WorkspaceTag[] {
-  const tags = registry(conn, workspaceId), usages = references(conn, workspaceId);
+export function listTagDefinitions(conn: DatabaseSync, workspaceId = "local"): Omit<WorkspaceTag, "usages">[] {
+  const tags = registry(conn, workspaceId);
   const path = (row: Row, seen = new Set<string>()): string => {
     if (seen.has(row.id)) return row.name;
     seen.add(row.id);
     const parent = tags.find(tag => tag.id === data(row).parentId);
     return parent ? `${path(parent, seen)} / ${row.name}` : row.name;
   };
-  return tags.map(row => ({ id: row.id, name: row.name, parentId: typeof data(row).parentId === "string" ? data(row).parentId as string : null, path: path(row), updatedAt: row.updated_at, usages: usages.get(row.name) ?? [] })).sort((a, b) => a.path.localeCompare(b.path));
+  return tags.map(row => ({ id: row.id, name: row.name, parentId: typeof data(row).parentId === "string" ? data(row).parentId as string : null, path: path(row), updatedAt: row.updated_at })).sort((a, b) => a.path.localeCompare(b.path));
+}
+export function listTags(conn: DatabaseSync, workspaceId = "local"): WorkspaceTag[] {
+  const definitions = listTagDefinitions(conn, workspaceId), usages = references(conn, workspaceId);
+  return definitions.map(tag => ({ ...tag, usages: usages.get(tag.name) ?? [] }));
 }
 export function listTagAliases(conn: DatabaseSync, workspaceId = "local"): Record<string, string | null> {
   const tags = registry(conn, workspaceId);
@@ -191,9 +196,18 @@ export function changeTag(conn: DatabaseSync, id: string, input: { name?: unknow
     audit(conn, id, "updated", { previousName: tag.name, name, parentId, workspaceId }); return listTags(conn, workspaceId).find(tag => tag.id === id)!;
   });
 }
-export function tagCampaigns(conn: DatabaseSync, ids: unknown, additions: unknown, workspaceId = "local", mode: "merge" | "replace" = "merge") {
+function selectedBulkTags(conn:DatabaseSync,names:unknown,type:string,workspaceId:string,mode:BulkTagMode|"merge") {
+  if(mode!=="remove")return assignTags(conn,names,type,workspaceId);
+  const directory=listTags(conn,workspaceId),aliases=listTagAliases(conn,workspaceId);
+  return tagNames(names).map(name=>{
+    const tag=directory.find(row=>row.name===name||row.id===aliases[name]);
+    if(!tag)throw new Error("Choose an available tag to remove.");
+    return tag.name;
+  });
+}
+export function tagCampaigns(conn: DatabaseSync, ids: unknown, additions: unknown, workspaceId = "local", mode: BulkTagMode | "merge" = "merge") {
   if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id)) throw new Error("Select at least one Campaign.");
-  if (!["merge", "replace"].includes(mode)) throw new Error("Choose a valid tag update mode.");
+  if (!["merge", "replace", "add", "remove"].includes(mode)) throw new Error("Choose a valid tag update mode.");
   if (mode === "replace" && !Array.isArray(additions)) throw new Error("Tags must be an array of non-empty names.");
   if (mode === "merge" && !tagNames(additions).length) throw new Error("Choose at least one tag to add.");
   return atomic(conn, () => {
@@ -202,17 +216,21 @@ export function tagCampaigns(conn: DatabaseSync, ids: unknown, additions: unknow
       if (!row || workspace(jsonData(row.config_json)) !== workspaceId) throw new Error("A selected Campaign is no longer available. Reload before tagging.");
       return { id: row.id, editedAt: row.edited_at, config: jsonData(row.config_json) };
     });
-    const tags = assignTags(conn, mode === "replace" ? additions : [...selected.flatMap(row => tagNames(row.config.tags)), ...tagNames(additions)], "campaign", workspaceId);
-    for (const row of selected) conn.prepare("UPDATE campaigns SET config_json = ?, edited_at = ? WHERE id = ?").run(JSON.stringify({ ...row.config, tags }), stamp(row.editedAt), row.id);
+    const tags = selectedBulkTags(conn,mode==="merge"?[...selected.flatMap(row=>tagNames(row.config.tags)),...tagNames(additions)]:additions,"campaign",workspaceId,mode);
+    for (const row of selected) {
+      const next = mode==="merge"||mode==="replace"?tags:tagNames(editResourceTags(tagNames(row.config.tags),tags,mode),true);
+      conn.prepare("UPDATE campaigns SET config_json = ?, edited_at = ? WHERE id = ?").run(JSON.stringify({ ...row.config, tags:next }), stamp(row.editedAt), row.id);
+    }
     audit(conn, selected.map(row => row.id).join(","), "campaigns-tagged", { tags, workspaceId, mode }); return { ids: selected.map(row => row.id), tags };
   });
 }
 
 
 // Tag As supplies the explicit complete set selected in the popover for each resource.
-export function tagResources(conn: DatabaseSync, type: "canvas" | "segments", ids: unknown, names: unknown, workspaceId = "local") {
+export function tagResources(conn: DatabaseSync, type: "canvas" | "segments", ids: unknown, names: unknown, workspaceId = "local", mode: BulkTagMode = "replace") {
   if (!["canvas", "segments"].includes(type)) throw new Error("Choose Canvas or Segment resources to tag.");
   if (!Array.isArray(names)) throw new Error("Tags must be an array of non-empty names.");
+  if (!["add","remove","replace"].includes(mode)) throw new Error("Choose a valid tag update mode.");
   const label = type === "canvas" ? "Canvas" : "Segment";
   if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id)) throw new Error(`Select at least one ${label}.`);
   return atomic(conn, () => {
@@ -221,9 +239,12 @@ export function tagResources(conn: DatabaseSync, type: "canvas" | "segments", id
       if (!row || workspace(data(row)) !== workspaceId) throw new Error(`A selected ${label} is no longer available. Reload before tagging.`);
       return row;
     });
-    const tags = assignTags(conn, names, type, workspaceId);
-    for (const row of selected) conn.prepare("UPDATE resources SET data_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ ...data(row), tags }), stamp(row.updated_at), row.id);
-    audit(conn, selected.map(row => row.id).join(","), "resources-tagged", { type, tags, workspaceId, mode: "replace" });
+    const tags = selectedBulkTags(conn,names,type,workspaceId,mode);
+    for (const row of selected) {
+      const next = tagNames(editResourceTags(tagNames(data(row).tags),tags,mode),true);
+      conn.prepare("UPDATE resources SET data_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ ...data(row), tags:next }), stamp(row.updated_at), row.id);
+    }
+    audit(conn, selected.map(row => row.id).join(","), "resources-tagged", { type, tags, workspaceId, mode });
     return { ids: selected.map(row => row.id), tags };
   });
 }

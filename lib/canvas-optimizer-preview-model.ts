@@ -11,7 +11,7 @@ function components(node:CanvasNode){
 }
 export function canvasOptimizerPreviewSelection(node:CanvasNode,canvasId:string,userId:string):Record<string,string>{
  return Object.fromEntries(components(node).map(component=>{
-  const variant=canvasAssignedVariant(`${canvasId}:${node.id}:${component.id}`,userId,component.variants.filter(variant=>variant.value.trim()).map(variant=>({id:variant.id,name:variant.id,weight:1})));
+  const variant=canvasAssignedVariant(`${canvasId}:${node.id}:${component.id}`,userId,component.variants.filter(variant=>variant.active!==false&&variant.value.trim()).map(variant=>({id:variant.id,name:variant.id,weight:1})));
   if(!variant)throw Error('Choose an authored variant for every optimizer component.');
   return [component.id,variant.id];
  }));
@@ -20,7 +20,7 @@ export function canvasOptimizerPreviewValues(node:CanvasNode,selections:Record<s
  const rows=components(node);
  if(!selections||typeof selections!=='object'||Array.isArray(selections)||Object.keys(selections).length!==rows.length)throw Error('Choose one authored variant for every optimizer component.');
  return Object.fromEntries(rows.map(component=>{
-  const variant=component.variants.find(variant=>variant.id===selections[component.id]&&variant.value.trim());
+  const variant=component.variants.find(variant=>variant.id===selections[component.id]&&variant.active!==false&&variant.value.trim());
   if(!variant)throw Error('The selected optimizer component variant is no longer available.');
   return [component.type,variant.value];
  }));

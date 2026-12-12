@@ -19,3 +19,31 @@ test('LINE uses a stable UUID per durable dispatch and duplicate acceptance stay
  try{const line={channel:'line',config:{runtimeDispatchId:'canvas-line-job-1'}},recipient='U'+'a'.repeat(32);await dispatchPreparedMessage(line,recipient,{messages:[{type:'text',text:'Hello'}]});const repeated=await dispatchPreparedMessage(line,recipient,{messages:[{type:'text',text:'Hello'}]});assert.match(keys[0],/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);assert.equal(keys[0],keys[1]);assert.equal(repeated.status,'accepted');assert.equal(repeated.delivered,false);}
  finally{globalThis.fetch=original;delete process.env.LINE_CHANNEL_ACCESS_TOKEN;}
 });
+
+test('email with IP pool and Extras uses the configured connector and retains both fields',async t=>{
+ process.env.MESSAGE_DELIVERY_ENDPOINT='https://email-gateway.example.test/send';
+ process.env.MESSAGE_DELIVERY_API_KEY='test-only';
+ t.after(()=>{delete process.env.MESSAGE_DELIVERY_ENDPOINT;delete process.env.MESSAGE_DELIVERY_API_KEY;});
+ const message={from:'qa@example.test',ipPool:'pool-a',extras:{cohort:'pilot'}};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(String(url),'https://email-gateway.example.test/send');
+  assert.deepEqual(JSON.parse(options.body).message,message);
+  return Response.json({id:'email-accepted',status:'accepted'});
+ });
+ assert.equal((await dispatchPreparedMessage(draft,'recipient@example.test',message)).providerId,'email-accepted');
+});
+
+test('LINE selects the group token and refuses to use another sender for an unmapped group',async t=>{
+ process.env.LINE_CHANNEL_ACCESS_TOKEN='legacy-token';
+ process.env.LINE_CHANNEL_ACCESS_TOKENS=JSON.stringify({'group-a':'token-a','group-b':'token-b'});
+ t.after(()=>{delete process.env.LINE_CHANNEL_ACCESS_TOKEN;delete process.env.LINE_CHANNEL_ACCESS_TOKENS;});
+ const mock=t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(String(url),'https://api.line.me/v2/bot/message/push');
+  assert.equal(options.headers.Authorization,'Bearer token-b');
+  return Response.json({id:'line-b',status:'accepted'});
+ });
+ const send=(subscriptionGroupId)=>dispatchPreparedMessage({channel:'line',config:{subscriptionGroupId}},'U'+'b'.repeat(32),{messages:[{type:'text',text:'Hello'}]});
+ assert.equal((await send('group-b')).status,'accepted');
+ await assert.rejects(send('unmapped'),/sender for the selected subscription group/);
+ assert.equal(mock.mock.callCount(),1);
+});

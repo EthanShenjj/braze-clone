@@ -1,5 +1,6 @@
 """Traditional IAM regression checks against an isolated localhost database."""
 import copy,json,os,uuid
+import subprocess
 from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
@@ -12,9 +13,11 @@ def api(path,method='GET',body=None,status=200):
  except HTTPError as error: code,result=error.code,json.load(error)
  assert code==status,(path,code,result)
  return result
-# Read a UI-saved fixture if provided; otherwise create an independent native message.
-source=api('/api/campaigns/'+Path('/tmp/braze-iam-browser-fixture.txt').read_text().strip())
-original=source['config']['iamVariants'][0]
+# Build the same complete default snapshot as a new draft in the editor.
+node=os.environ.get('NODE_BINARY','node')
+original=json.loads(subprocess.check_output([node,'--experimental-transform-types','--input-type=module','-e',
+    "import {variantsFor} from './lib/in-app-model.ts'; console.log(JSON.stringify(variantsFor({config:{channelValues:{accessibilityLanguage:'en'}}})[0]))"],
+    cwd=Path(__file__).parent.parent,text=True,timeout=20))
 v=copy.deepcopy(original);v['id']='native';v['name']='Native API QA';v['editorMode']='traditional';v['pages']=v['pages'][:1];v['pages'][0]['styleOverrides']={};v['pages'][0]['buttons']=[{'id':'cta','text':'Continue','behavior':'log_event','href':'','style':'primary','eventName':'clicked_{{${country}}}'}]
 v['traditional']={'messageType':'Modal','layout':'Image & text','orientation':'Any','iosDevices':'All iOS devices','closeBehavior':'Wait for user','closeAfterSeconds':5,'bodyAction':{'id':'body','text':'Body','behavior':'dismiss','href':'','style':'primary'},'emailPlaceholder':'Enter your email address','termsText':'Terms','termsUrl':'https://example.com/terms','headerColor':'#ffffff','headerOpacity':100,'headerAlignment':'left','bodyAlignment':'center','buttonDesigns':[{'background':'#ffffff','color':'#008294','borderColor':'#008294','opacity':100},{'background':'#008294','color':'#ffffff','borderColor':'#008294','opacity':100}]}
 id='cmp_native_qa_'+uuid.uuid4().hex[:8]

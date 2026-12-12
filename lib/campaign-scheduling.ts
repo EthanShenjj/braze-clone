@@ -8,6 +8,18 @@ export function zonedDateTime(date:string,time:string,zone="UTC"){
  for(let i=0;i<4;i++){const p=zonedParts(new Date(value),zone),represented=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second),delta=target-represented;if(!delta)break;value+=delta;}
  return new Date(value);
 }
+export function nextPriorityRetry(originalAt: string, currentAt: string, days: number, zone: string) {
+  if (!days) return null;
+  try { zonedParts(new Date(originalAt), zone); } catch { zone = "UTC"; }
+  const p = zonedParts(new Date(originalAt), zone);
+  const time = `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+  for (let day = 1; day <= Math.min(3, days); day++) {
+    const date = new Date(Date.UTC(p.year, p.month - 1, p.day + day)).toISOString().slice(0, 10);
+    const retryAt = new Date(zonedDateTime(date, time, zone).getTime() + p.second * 1000).toISOString();
+    if (retryAt > currentAt) return retryAt;
+  }
+  return null;
+}
 export function nextScheduledTime(campaign:MessageDraft,from=new Date(),profile:Record<string,unknown>={},nextOccurrence=false){
  const d=(campaign.config?.delivery??{}) as Record<string,unknown>,timing=resolveCampaignTiming(campaign),zone=String(d.localTime||timing==="intelligent"?profile.time_zone??profile.timezone??d.timezone??"UTC":d.timezone??"UTC");
  const validZone=zone==="Company time"||zone==="User local time"?"UTC":zone;

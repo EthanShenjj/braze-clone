@@ -23,6 +23,7 @@ export type WebhookDeliveryResult = {
   delivered: boolean;
   retryAt?:string;
 };
+export type WebhookDeliveryOptions = { attemptOffset?: number; at?: string };
 
 export function webhookDeliveryCapability() {
   return {
@@ -58,22 +59,22 @@ async function assertSafeDestination(url: URL) {
   if (!capability.allowedHosts.length || !hostnameAllowed(url.hostname, capability.allowedHosts)) {
     throw new Error(`Destination host “${url.hostname}” is not in WEBHOOK_ALLOWED_HOSTS.`);
   }
+  await assertWebhookPublicAddress(url,capability.allowPrivateHosts);
+}
+
+export async function assertWebhookPublicAddress(url:URL,allowPrivateHosts=false) {
   const resolved = await lookup(url.hostname, { all: true, verbatim: true });
   if (!resolved.length) throw new Error("Destination host did not resolve to an IP address.");
-  if (!capability.allowPrivateHosts && resolved.some(entry => privateAddress(entry.address))) {
+  if (!allowPrivateHosts && resolved.some(entry => privateAddress(entry.address))) {
     throw new Error("Private, loopback, and link-local webhook destinations are blocked.");
   }
 }
 
 function retryable(status: number | null) { return status === 408 || status === 429 || (status !== null && status >= 500); }
 
-function retryDelay(response: Response | null, attempt: number) {
-  return webhookRetryDelay(response?.headers??null,attempt);
-}
-
 function wait(ms: number) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
-export async function deliverWebhook(variant: WebhookVariant, context: Record<string, unknown>, locale = "en", requestedAttempts?: number): Promise<WebhookDeliveryResult> {
+export async function deliverWebhook(variant: WebhookVariant, context: Record<string, unknown>, locale = "en", requestedAttempts?: number, options?: WebhookDeliveryOptions): Promise<WebhookDeliveryResult> {
   const issues = validateWebhookVariant(variant, context, locale);
   if (issues.length) throw new Error(issues.join(" "));
   const url = renderWebhookText(variant.url, context, locale, variant.translations);
@@ -86,7 +87,9 @@ export async function deliverWebhook(variant: WebhookVariant, context: Record<st
   const attempts: WebhookAttempt[] = [];
   let retryAt:string|undefined;
   const maximum = Math.min(webhookDeliveryCapability().maxAttempts, Math.max(1, requestedAttempts ?? webhookDeliveryCapability().maxAttempts));
-  for (let attempt = 1; attempt <= maximum; attempt += 1) {
+  const retryClock = () => options?.at ? Date.parse(options.at) : Date.now();
+  for (let index = 1; index <= maximum; index += 1) {
+    const attempt = index + (options?.attemptOffset ?? 0);
     const started = Date.now();
     let response: Response | null = null;
     try {
@@ -102,14 +105,16 @@ export async function deliverWebhook(variant: WebhookVariant, context: Record<st
       const delivered = response.status >= 200 && response.status < 300;
       attempts.push({ attempt, statusCode: response.status, outcome: delivered ? "delivered" : "failed", responseBody, error: "", durationMs: Date.now() - started });
       if(delivered||!retryable(response.status))break;
-      if(attempt===maximum){if(maximum===1)retryAt=new Date(Date.now()+retryDelay(response,attempt)).toISOString();break;}
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : "Webhook request failed.";
       attempts.push({ attempt, statusCode: null, outcome: "failed", responseBody: "", error, durationMs: Date.now() - started });
-      if (attempt === maximum) break;
     }
-    const delay=retryDelay(response,attempt);
-    if(delay>1000){retryAt=new Date(Date.now()+delay).toISOString();break;}
+    const next = retryClock(), delay = webhookRetryDelay(response?.headers ?? null, attempt, next);
+    if(index === maximum){
+      if(maximum===1)retryAt=new Date(next+delay).toISOString();
+      break;
+    }
+    if(delay>1000){retryAt=new Date(next+delay).toISOString();break;}
     await wait(delay);
   }
   return { url, method: variant.method, requestHeaders, requestBody, attempts,retryAt, delivered: attempts.at(-1)?.outcome === "delivered" };

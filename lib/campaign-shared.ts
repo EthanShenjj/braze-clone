@@ -4,7 +4,15 @@ import {campaignAudienceFieldKind} from './campaign-audience-model.ts';
 export type MessageDraft = { id?: string; name?: string; channel: string; subject?: string; body?: string; schedule?: string; status?: string; audience?: string; config?: Record<string, unknown> };
 export type MessageVariant = { id: string; name: string; subject?: string; body?: string; config?: Record<string, unknown>; [key: string]: unknown };
 export const variantLimit = 8;
-export const multichannelChannels = { Email: "email", "Push notification": "push", "Content Card": "content", "SMS/MMS/RCS": "sms", Webhook: "webhook", WhatsApp: "whatsapp", LINE: "line" } as const;
+export const multichannelChannels = { Email: "email", "Push notification": "push", "Content Card": "content", "SMS/MMS/RCS": "sms", Webhook: "webhook", WhatsApp: "whatsapp", LINE: "line", KakaoTalk: "kakao" } as const;
+export const isMultichannelCampaign = (channel: string) => channel === "multichannel" || channel === "operator";
+
+export function multichannelDeliveryChannels(campaign: MessageDraft): string[] {
+  const channels = (campaign.config?.channelValues as { channels?: unknown } | undefined)?.channels;
+  if (!Array.isArray(channels)) return [];
+  const supported: Record<string, string> = { ...multichannelChannels, SMS: "sms" };
+  return [...new Set(channels.flatMap(label => typeof label === "string" && Object.hasOwn(supported, label) ? [supported[label]] : []))];
+}
 export const variantKey = (channel: string) => ({ email: "variants", iam: "iamVariants", sms: "smsVariants", webhook: "webhookVariants", whatsapp: "whatsappVariants" }[channel] ?? "messageVariants");
 export function campaignVariants(campaign: MessageDraft): MessageVariant[] {
   const stored = campaign.channel==="webhook" ? (campaign.config?.channelValues as Record<string,unknown>|undefined)?.webhookVariants??campaign.config?.webhookVariants : campaign.config?.[variantKey(campaign.channel)];
@@ -15,6 +23,7 @@ export function variantDraft<T extends MessageDraft>(campaign: T, index = 0): T 
   const baseConfig = { ...campaign.config };
   if (campaign.channel === "email" && index > 0) for (const key of Object.keys(baseConfig)) if (key.startsWith("email")) delete baseConfig[key];
   const config = { ...baseConfig, ...variant.config };
+  if (campaign.channel === "content" && baseConfig.contentCardExpiration) config.contentCardExpiration = baseConfig.contentCardExpiration;
   config.previewVariantId = variant.id;
   if (["iam", "whatsapp", "webhook"].includes(campaign.channel)) config[variantKey(campaign.channel)] = [variant];
   if(campaign.channel==="webhook")config.channelValues={...(campaign.config?.channelValues as object??{}),webhookVariants:[variant]};

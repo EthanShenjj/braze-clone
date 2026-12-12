@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -15,6 +16,7 @@ DATABASE = os.environ['BRAZE_TEST_DATABASE_PATH']
 assert BASE.startswith(('http://127.0.0.1:', 'http://localhost:')), 'Local isolated server required'
 
 def request(path, method='GET', payload=None):
+    started = time.monotonic()
     req = Request(BASE + path, data=None if payload is None else json.dumps(payload).encode(), method=method, headers={'Content-Type': 'application/json'})
     try:
         with urlopen(req) as response:
@@ -22,6 +24,11 @@ def request(path, method='GET', payload=None):
             return response.status, json.loads(body) if 'application/json' in response.headers.get('Content-Type', '') else body
     except HTTPError as error:
         return error.code, json.loads(error.read())
+    finally:
+        if os.environ.get('BRAZE_TEST_TIMINGS') == '1':
+            duration = time.monotonic() - started
+            route = path.partition('?')[0]
+            print(f'{duration:.3f}s {method} {route}', flush=True)
 
 def settings():
     status, data = request('/api/global-control-group')
@@ -72,11 +79,15 @@ def canvas(tags=None, delay=False):
 def enter(identifier):
     status, result = request('/api/canvases/' + identifier + '/launch', 'POST')
     assert status == 201, result
-    return {trace['userId'] for trace in result['traces']}
+    return {row[0] for row in conn.execute('SELECT user_id FROM canvas_entry_history WHERE canvas_id=?',(identifier,))}
 
 assert not settings()['settings']['enabled'], 'Start with a fresh isolated database'
 conn = sqlite3.connect('file:' + DATABASE + '?mode=ro', uri=True)
 conn.row_factory = sqlite3.Row
+seeded = conn.execute('SELECT count(*) FROM users').fetchone()[0]
+if os.environ.get('BRAZE_TEST_EXPECTED_SEED'):
+    assert seeded == int(os.environ['BRAZE_TEST_EXPECTED_SEED']), seeded
+print(f'Initial user count {seeded}', flush=True)
 tag = 'Transactional_' + uuid4().hex[:8]
 draft_tag = 'Draft_' + uuid4().hex[:8]
 campaign(tags=[tag], active=True)
@@ -115,7 +126,7 @@ assert save('update-exclusions', exclusionTags=[tag])[0] == 200
 exempt = launch(campaign(tags=['another', tag]))
 assert delivered(exempt) & control
 # SMS and WhatsApp use the same global guard before their provider preparation.
-for channel, group, config in [('sms', 'sg_sms_alerts', {}), ('whatsapp', 'sg_whatsapp_updates', {'whatsappVariants': [{'id': 'wa_control', 'name': 'Variant 1', 'mode': 'response', 'responseLayout': 'text', 'responseBody': 'Local control test', 'conversationWindowOpen': True}]})]:
+for channel, group, config in [('sms', 'sg_sms_alerts', {}), ('whatsapp', 'sg_whatsapp_updates', {'whatsappVariants': [{'id': 'wa_control', 'name': 'Variant 1', 'mode': 'template', 'templateId': 'order_update_en', 'language': 'English (US)', 'headerType': 'none', 'buttonUrl': 'https://example.test/orders/{{1}}', 'variables': [{'key':'1','value':'sample'},{'key':'2','value':'packed'}]}]})]:
     assert not delivered(launch(campaign(channel, extra={'subscriptionGroupId': group, **config}))) & control
     assert delivered(launch(campaign(channel, [tag], {'subscriptionGroupId': group, **config}))) & control
 
@@ -127,8 +138,8 @@ assert request('/api/canvases/' + exempt_canvas, 'PATCH', {'status': 'Active'})[
 assert canvas_tag in settings()['availableTags']
 assert save('update-exclusions', exclusionTags=[tag, canvas_tag])[0] == 200
 entered = enter(exempt_canvas)
-first_reachable = {row[0] for row in conn.execute('SELECT id FROM users WHERE reachable=1 ORDER BY id LIMIT 10')}
-assert entered == first_reachable
+reachable = {row[0] for row in conn.execute('SELECT id FROM users WHERE reachable=1')}
+assert entered == reachable
 # Exemptions do not override unsubscribe. Ensure the target remains reachable.
 user_id = next(row['id'] for row in conn.execute('SELECT id FROM users WHERE reachable=1') if row['id'] in control)
 assert request('/api/users', 'PATCH', {'id': user_id, 'subscribed': False})[0] == 200
@@ -147,8 +158,8 @@ assert not delivered(launch(campaign('content'))) & control
 # Existing delayed users are rechecked if their Canvas tag exemption is removed.
 waiting_canvas = canvas([canvas_tag], delay=True)
 waiting = enter(waiting_canvas)
-current_first = {row[0] for row in conn.execute('SELECT id FROM users WHERE reachable=1 ORDER BY id LIMIT 10')}
-assert waiting == current_first
+currently_reachable = {row[0] for row in conn.execute('SELECT id FROM users WHERE reachable=1')}
+assert waiting == currently_reachable
 assert save('update-exclusions', exclusionTags=[tag])[0] == 200
 assert request('/api/demo', 'POST', {'action': 'advance'})[0] == 200
 resumed = [dict(row) for row in conn.execute('SELECT * FROM message_events WHERE campaign_id=?', (waiting_canvas,))]

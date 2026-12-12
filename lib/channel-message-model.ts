@@ -1,9 +1,110 @@
 import { renderBrazeLiquid } from "./email-liquid.ts";
 import { validDestination, type MessageDraft } from "./campaign-shared.ts";
+import { creativeHtml, defaultCreativeRows, type CreativeRow } from "./creative-model.ts";
 import { smsMetrics } from "./sms-model.ts";
 
 export type SmsValues = { messageType?: string; mediaUrl?: string; mediaType?: string; mediaCaption?: string; appendStop?: boolean; stopText?: string; linkShortening?: boolean; sendingNumber?: string; translations?: Record<string, string>; rcsTitle?: string; rcsDescription?: string; rcsButtons?: Array<{ label: string; url: string }>; rcsCards?: Array<{ title: string; description: string; mediaUrl: string; url: string }>; [key: string]: unknown };
 export function channelValues(campaign: MessageDraft) { return (campaign.config?.channelValues ?? {}) as Record<string, unknown>; }
+
+export type ContentCardExpiration = { mode: "duration"; days: number } | { mode: "date"; at: string };
+export type ContentCardRemoval = { type: "purchase" | "custom_event"; name?: string; properties: Array<{key: string; value: string}> };
+const dayMilliseconds = 86400000;
+
+export function contentCardExpiration(draft: MessageDraft): ContentCardExpiration {
+  const values = channelValues(draft);
+  const saved = draft.config?.contentCardExpiration as Partial<ContentCardExpiration> | undefined;
+  if (saved?.mode === "date") return { mode: "date", at: String(saved.at ?? "") };
+  if (saved?.mode === "duration") return { mode: "duration", days: Number(saved.days) };
+  if (values.expires === true) return { mode: "date", at: String(values.expireDate ?? "") };
+  return { mode: "duration", days: Number(values.expirationDays ?? 30) };
+}
+
+export function contentCardExpiresAt(draft: MessageDraft, sentAt: string) {
+  const expiration = contentCardExpiration(draft), start = Date.parse(sentAt);
+  const maximum = start + 30 * dayMilliseconds;
+  const requested = expiration.mode === "date" ? Date.parse(expiration.at) : start + expiration.days * dayMilliseconds;
+  return new Date(Math.min(maximum, Number.isFinite(requested) ? requested : maximum)).toISOString();
+}
+
+export function contentCardRemovalRules(values: Record<string, unknown>): ContentCardRemoval[] {
+  if (Array.isArray(values.removalRules)) return values.removalRules;
+  if (values.removalEvent === "purchase" || values.removalEvent === "custom_event") {
+    return [{ type: values.removalEvent, name: String(values.removalEventName ?? ""), properties: (values.removalProperties ?? []) as ContentCardRemoval["properties"] }];
+  }
+  return [];
+}
+
+export const bannerPropertyTypes = ["string", "boolean", "number", "timestamp", "image_url", "json"] as const;
+export type BannerProperty = {type: typeof bannerPropertyTypes[number]; key: string; value: string};
+
+function parseBannerProperty(type: BannerProperty["type"], value: string): unknown {
+  if (type === "string") return value;
+  if (type === "boolean" && (value === "true" || value === "false")) return value === "true";
+  if (type === "number" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  if (type === "timestamp" && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
+  if (type === "image_url" && /^https?:\/\//i.test(value) && validDestination(value)) return value;
+  if (type === "json") {
+    try {
+      const object: unknown = JSON.parse(value);
+      if (object && typeof object === "object" && !Array.isArray(object)) return object;
+    } catch { /* Return the field validation error below. */ }
+  }
+  throw new Error(`Enter a valid ${type.replace("_", " ")} Banner property value.`);
+}
+
+export function bannerPropertyIssues(input: unknown): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) return ["Invalid Banner properties."];
+  if (JSON.stringify(input).length > 10000) return ["Banner properties cannot exceed 10,000 characters total."];
+  const keys = new Set<string>();
+  const issues: string[] = [];
+  for (const property of input) {
+    if (!property || typeof property.key !== "string" || !property.key.trim() || typeof property.value !== "string" || !bannerPropertyTypes.includes(property.type)) {
+      issues.push("Add a key and choose a type for each Banner property.");
+      continue;
+    }
+    const key = property.key.trim();
+    if (keys.has(key)) issues.push(`Banner property key “${key}” must be unique.`);
+    keys.add(key);
+    try {
+      if (!hasTemplate(property.value)) parseBannerProperty(property.type, property.value);
+    } catch (error) {
+      issues.push((error as Error).message);
+    }
+  }
+  return issues;
+}
+
+export function compileBanner(draft: MessageDraft, profile: Record<string, unknown> = {}, variables: Record<string, unknown> = {}) {
+  const values = channelValues(draft), issues = bannerPropertyIssues(values.properties);
+  if (issues.length) throw new Error(issues.join(" "));
+  const render = (value: unknown) => renderBrazeLiquid(String(value ?? ""), profile, variables);
+  const html = values.editorMode === "html" ? values.html : creativeHtml(
+    Array.isArray(values.rows) ? values.rows as CreativeRow[] : defaultCreativeRows(draft.subject, draft.body),
+    {width: Number(values.width) || 720, background: String(values.background ?? "#fff"), dismissible: values.dismissible === true},
+  );
+  const properties = Object.fromEntries(((values.properties ?? []) as BannerProperty[]).map(property =>
+    [property.key.trim(), parseBannerProperty(property.type, render(property.value))]));
+  return { html: render(html), placement: values.placement, priority: values.priority ?? "Medium", properties };
+}
+
+export function smsShortLinkPlaceholder(origin = "http://localhost:3100") {
+  return `${origin}/api/message-links/res_0000000000000000`;
+}
+
+const smsCharacterLimit = 1600;
+
+function formatSmsBody(message: string, values: SmsValues, shorten?: (url: string) => string) {
+  if (values.appendStop !== false && !/\bSTOP\b/i.test(message)) {
+    message += `${message ? "\n\n" : ""}${values.stopText || "Reply STOP to opt-out."}`;
+  }
+  if (values.linkShortening === false || !shorten) return message;
+  return message.replace(/https?:\/\/[^\s<>"']+/g, url => {
+    const suffix = url.match(/[.,!?;:)\]]+$/)?.[0] ?? "";
+    return shorten(suffix ? url.slice(0, -suffix.length) : url) + suffix;
+  });
+}
+
 export function compileSms(campaign: MessageDraft, profile: Record<string, unknown> = {}, shorten?: (url: string) => string, variables: Record<string, unknown> = {}) {
   const v = channelValues(campaign) as SmsValues;
   const source = v.translations?.[String(profile.language)] ?? campaign.body ?? "";
@@ -17,15 +118,13 @@ export function compileSms(campaign: MessageDraft, profile: Record<string, unkno
     }
     throw new Error('Content blocks contain a circular reference.');
   };
-  let message = render(source);
-  if (v.appendStop !== false && !/\bSTOP\b/i.test(message)) message += `${message ? "\n\n" : ""}${v.stopText || "Reply STOP to opt-out."}`;
-  if (v.linkShortening !== false && shorten) message = message.replace(/https?:\/\/[^\s<>"']+/g, raw => { const suffix = raw.match(/[.,!?;:)\]]+$/)?.[0] ?? ""; return shorten(suffix ? raw.slice(0, -suffix.length) : raw) + suffix; });
+  const message = formatSmsBody(render(source), v, shorten);
   const kind = String(v.messageType ?? "SMS");
   const mediaUrl = kind!=="SMS"&&v.mediaUrl ? render(v.mediaUrl) : "";
   if(mediaUrl&&!validDestination(mediaUrl,true)&&!mediaUrl.startsWith('/api/message-assets/'))throw new Error('The rendered media must use an HTTPS URL or an uploaded asset.');
   if(kind==='SMS'&&!message.trim())throw new Error('The rendered SMS message is empty.');
   if(kind==='MMS'&&!mediaUrl.trim())throw new Error('The rendered MMS media is empty.');
-  if (kind !== "RCS" && message.length > 1600) throw new Error("SMS/MMS message must be 1,600 characters or fewer after personalization.");
+  if (kind !== "RCS" && message.length > smsCharacterLimit) throw new Error("SMS/MMS message must be 1,600 characters or fewer after personalization.");
   return { type: kind, to: String(profile.phone ?? profile.phone_number ?? ""), from: String(v.sendingNumber ?? ""), message, mediaUrl, mediaType: String(v.mediaType ?? "image"), caption: String(v.mediaCaption ?? ""), metrics: smsMetrics(message),extras, ...(kind === "RCS" ? { richCard: { title: render(String(v.rcsTitle ?? "")), description: render(String(v.rcsDescription ?? "")), mediaUrl, buttons: (v.rcsButtons ?? []).map(b => ({ label: render(b.label), url: render(b.url) })) }, cards: (v.rcsCards ?? []).map(c => ({ ...c, title: render(c.title), description: render(c.description), mediaUrl: render(c.mediaUrl), url: render(c.url) })), fallbackText: message } : {}) };
 }
 export type ContactCard = { firstName: string; lastName: string; organization: string; phone: string; email: string };
@@ -33,14 +132,26 @@ export function contactVcard(contact: ContactCard) {
   const escape = (value: string) => value.replaceAll("\\", "\\\\").replace(/\r?\n/g, "\\n").replaceAll(";", "\\;").replaceAll(",", "\\,");
   return ["BEGIN:VCARD", "VERSION:3.0", `N:${escape(contact.lastName)};${escape(contact.firstName)};;;`, `FN:${escape(`${contact.firstName} ${contact.lastName}`.trim() || contact.organization)}`, `ORG:${escape(contact.organization)}`, `TEL;TYPE=WORK,VOICE:${escape(contact.phone)}`, `EMAIL;TYPE=WORK:${escape(contact.email)}`, "END:VCARD", ""].join("\r\n");
 }
-export function channelConfigurationIssues(campaign: MessageDraft): string[] {
+import { kakaoConfigurationIssues } from "./kakao-message-model.ts";
+
+export function channelConfigurationIssues(campaign: MessageDraft, shortSmsUrl = smsShortLinkPlaceholder()): string[] {
+  if (campaign.channel === "kakao") return kakaoConfigurationIssues(campaign);
   const v = channelValues(campaign), issues: string[] = [];
   const http = (value: unknown) => hasTemplate(value) || /^https?:\/\//i.test(String(value)) && validDestination(value);
   if (campaign.channel === "sms") {
     const kind = String(v.messageType ?? "SMS");
     if (!["SMS", "MMS", "RCS"].includes(kind)) issues.push("Choose SMS, MMS or RCS.");
     if (!campaign.config?.subscriptionGroupId) issues.push("Select an SMS subscription group.");
-    if (kind !== "RCS" && v.linkShortening===false && !hasTemplate(campaign.body) && (campaign.body ?? "").length > 1600) issues.push("SMS/MMS message must be 1,600 characters or fewer.");
+    if (kind !== "RCS") {
+      const sms = v as SmsValues;
+      const messages = [[null, campaign.body ?? ""] as const, ...Object.entries(sms.translations ?? {})];
+      for (const [language, message] of messages) {
+        if (typeof message !== "string" || hasTemplate(message)) continue;
+        if (formatSmsBody(message, sms, () => shortSmsUrl).length > smsCharacterLimit) {
+          issues.push(`${language ? `${language}: ` : ""}SMS/MMS message must be 1,600 characters or fewer.`);
+        }
+      }
+    }
     if (kind === "SMS" && !campaign.body?.trim()) issues.push("Add SMS message content.");
     if (kind === "MMS" && !v.mediaUrl) issues.push("Add MMS media.");
     if (kind!=="SMS" && v.mediaUrl && !validDestination(v.mediaUrl, true) && !String(v.mediaUrl).startsWith("/api/message-assets/")) issues.push("Media must use an HTTPS URL or an uploaded asset.");
@@ -59,6 +170,7 @@ export function channelConfigurationIssues(campaign: MessageDraft): string[] {
     if (v.notificationType === "Inline image" && !v.imageAndroid) issues.push("Add the Android inline image.");
   }
   if (campaign.channel === "banner") {
+    issues.push(...bannerPropertyIssues(v.properties));
     if (!String(v.placement ?? "").trim()) issues.push("Select a Banner placement.");
     if (v.destinationUrl && !http(v.destinationUrl)) issues.push("Enter an HTTP or HTTPS Banner destination.");
     if (campaign.schedule && ["Action-based", "API-triggered"].includes(campaign.schedule)) issues.push("Banners only support scheduled delivery.");
@@ -77,10 +189,15 @@ export function channelConfigurationIssues(campaign: MessageDraft): string[] {
     if (v.imageUrl && !validDestination(v.imageUrl, true) && !String(v.imageUrl).startsWith("/api/message-assets/")) issues.push("Enter an HTTPS card image.");
     if (v.destinationUrl && !http(v.destinationUrl)) issues.push("Enter an HTTP or HTTPS card destination.");
     if (["Image only", "Captioned image"].includes(String(v.cardType)) && !v.imageUrl) issues.push("Add a card image.");
-    if (v.expires === true && !v.expireDate) issues.push("Choose a card expiration date.");
-    if (v.expirationDays !== undefined && (Number(v.expirationDays) <= 0 || Number(v.expirationDays) > 30)) issues.push("Card expiration must be greater than 0 and at most 30 days.");
+    const expiration = contentCardExpiration(campaign);
+    if (expiration.mode === "date" && !Number.isFinite(Date.parse(expiration.at))) issues.push("Choose a valid card expiration date and time.");
+    if (expiration.mode === "duration" && (!Number.isFinite(expiration.days) || expiration.days <= 0 || expiration.days > 30)) issues.push("Card expiration must be greater than 0 and at most 30 days.");
     if (v.creationMode && !["launch", "first_impression"].includes(String(v.creationMode))) issues.push("Choose when to create the card.");
-    if (v.removalEvent === "custom_event" && !String(v.removalEventName ?? "").trim()) issues.push("Choose a card removal event.");
+    if (contentCardRemovalRules(v).some(rule => !rule || !["purchase", "custom_event"].includes(rule.type) ||
+      (rule.type === "custom_event" && (typeof rule.name !== "string" || !rule.name.trim())) ||
+      !Array.isArray(rule.properties) || rule.properties.some(filter => !filter || typeof filter.key !== "string" || !filter.key.trim() || typeof filter.value !== "string"))) {
+      issues.push("Complete each card removal event and its property filters.");
+    }
   }
   if (campaign.channel === "line" && !campaign.config?.subscriptionGroupId) issues.push("Select a LINE subscription group.");
   return issues;

@@ -8,6 +8,8 @@ export const profileHistoryFilters = [
  {channel:'content',label:'Content Card',events:['Click','Dismiss','Frequency capped','Impression','Send']},
  {channel:'webhook',label:'Webhook',events:['Abort','Frequency capped','Send']},
  {channel:'whatsapp',label:'WhatsApp',events:['Abort','Delivery','Failure','Frequency capped','Inbound receive','Read','Send']},
+ {channel:'line',label:'LINE',events:['Abort','Accepted','Click','Delivery','Failure','Frequency capped','Inbound receive','Read','Send']},
+ {channel:'kakao',label:'KakaoTalk',events:['Abort','Accepted','Click','Delivery','Failure','Frequency capped','Inbound receive','Read','Send']},
 ] as const;
 export const profileTabs=['Overview','Engagement','Messaging History','Event History','Commerce','Feature Flags Eligibility'] as const;
 export type ProfileTab=typeof profileTabs[number];
@@ -34,6 +36,8 @@ export function userMatchesLookup(user:UserRecord,query:string){
 export function userBelongsToWorkspace(user:UserRecord,workspaceId='local'){
  const workspace=user.attributes.workspaceId??user.attributes.workspace_id;return workspace===undefined?workspaceId==='local':workspace===workspaceId;
 }
-export function historyEventLabel(event:string){return ({aborted:'Abort',abort:'Abort',bounced:'Bounce',clicked:'Click',deferred:'Deferral',delivered:'Delivery',frequency_capped:'Frequency capped',spam:'Mark as spam',opened:'Open',sent:'Send',soft_bounced:'Soft bounce',unsubscribed:'Unsubscribe',carrier_sent:'Carrier send',delivery_failed:'Delivery failure',inbound_received:'Inbound receive',rejected:'Rejection',influenced_open:'Influenced open',ios_foreground:'iOS Foreground',impression:'Impression',impressed:'Impression',dismissed:'Dismiss',failed:'Failure',read:'Read'} as Record<string,string>)[event]??event;}
-export function historyFilterKey(channel:string,event:string){return `${channel}:${historyEventLabel(event)}`;}
+export function historyEventLabel(event:string){return ({aborted:'Abort',abort:'Abort',accepted:'Accepted',bounced:'Bounce',clicked:'Click',deferred:'Deferral',delivered:'Delivery',frequency_capped:'Frequency capped',spam:'Mark as spam',opened:'Open',sent:'Send',soft_bounced:'Soft bounce',unsubscribed:'Unsubscribe',carrier_sent:'Carrier send',delivery_failed:'Delivery failure',inbound_received:'Inbound receive',rejected:'Rejection',influenced_open:'Influenced open',ios_foreground:'iOS Foreground',impression:'Impression',impressed:'Impression',dismissed:'Dismiss',failed:'Failure',read:'Read'} as Record<string,string>)[event]??event;}
+export function historyFilterKey(channel:string,event:string){
+ return `${channel === "kakaotalk" ? "kakao" : channel}:${historyEventLabel(event)}`;
+}
 

@@ -72,3 +72,30 @@ test('time-zone scheduling handles UTC, user local time and recurring dates',()=
  const c={...base('email'),config:{delivery:{timing:'designated',frequency:'Daily',startDate:'2026-10-28',sendTime:'10:00',timezone:'UTC'}}};assert.equal(nextScheduledTime(c,new Date('2026-10-28T11:00:00Z')).toISOString(),'2026-10-29T10:00:00.000Z');
 });
 test('action triggers honor custom event names and property filter groups',()=>{const trigger={id:'event',type:'Perform Custom Event',eventName:'purchase',filtersEnabled:true,filterGroups:[{id:'g',match:'all',conditions:[{id:'p',property:'value',operator:'greater_than',value:'10',valueType:'number'}]}]};assert.equal(triggerMatches(trigger,{name:'purchase',properties:{value:20}}),true);assert.equal(triggerMatches(trigger,{name:'purchase',properties:{value:5}}),false);assert.equal(triggerMatches(trigger,{name:'view',properties:{value:20}}),false);});
+test('SMS static length validation measures the shortened body, opt-out text and translations',()=>{
+ const campaign = base('sms', { appendStop: false });
+ campaign.config.subscriptionGroupId = 'sg_sms_alerts';
+ campaign.body = `Read https://example.test/${'a'.repeat(1700)}.`;
+ assert.deepEqual(campaignValidationIssues(campaign), []);
+ campaign.config.channelValues.linkShortening = false;
+ assert.match(campaignValidationIssues(campaign).join(' '), /1,600 characters/);
+
+ campaign.config.channelValues = { appendStop: true };
+ campaign.body = 'A'.repeat(1600);
+ assert.match(campaignValidationIssues(campaign).join(' '), /1,600 characters/);
+ campaign.config.channelValues = { appendStop: false, translations: { fr: 'A'.repeat(1601) } };
+ campaign.body = 'Hello';
+ assert.match(campaignValidationIssues(campaign).join(' '), /fr: SMS\/MMS/);
+ campaign.config.channelValues.translations.fr = '{{custom_attribute.${message}}}';
+ assert.deepEqual(campaignValidationIssues(campaign), []);
+});
+
+test('Banner rejects oversized properties and Content Cards reject inconsistent variant expirations',()=>{
+ const banner=base('banner',{placement:'home',properties:[{key:'meta',type:'string',value:'x'.repeat(10000)}]});
+ assert.match(campaignValidationIssues(banner).join(' '),/10,000/);
+ const card=base('content');
+ card.config.messageVariants=[{id:'a',name:'A',config:{channelValues:{expirationDays:7}}},{id:'b',name:'B',config:{channelValues:{expirationDays:14}}}];
+ assert.match(campaignValidationIssues(card).join(' '),/same Content Card expiration/);
+ card.config.contentCardExpiration={mode:'duration',days:10};
+ assert.deepEqual(campaignValidationIssues(card),[]);
+});

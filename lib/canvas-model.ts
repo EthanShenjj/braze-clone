@@ -1,8 +1,10 @@
+import {normalizeWebhookVariants} from "./webhook-model.ts";
 import { validateWhatsAppCampaign } from "./whatsapp-model.ts";
 import {canvasTriggerIssues} from './canvas-action-model.ts';
 import {canvasDeliveryIssues,canvasOptimizerIssues} from './canvas-builder-model.ts';
 import {canvasMaxRoutes,canvasStepIssues,canvasPaths} from './canvas-step-model.ts';
 import {channelConfigurationIssues} from './channel-message-model.ts';
+import {canvasMessageConfigs,validCanvasMessageChannels} from './canvas-message-channels.ts';
 
 export type CanvasNodeKind = "entry" | "delay" | "message" | "branch" | "update" | "agent" | "optimizer" | "audience_paths" | "action_paths" | "experiment_paths" | "destination" | "context" | "feature_flag" | "audience_sync";
 export type CanvasNode = {
@@ -46,7 +48,8 @@ export function isCanvasGraph(value: unknown): value is CanvasGraph {
     && graph.nodes.every(node => node && typeof node.id === "string" && typeof node.label === "string"
       && ["entry", "delay", "message", "branch", "update", "agent", "optimizer", "audience_paths", "action_paths", "experiment_paths", "destination", "context", "feature_flag", "audience_sync"].includes(node.kind)
       && Number.isFinite(node.x) && Number.isFinite(node.y)
-      && (!node.config || typeof node.config === "object"&&!Array.isArray(node.config)))
+      && (!node.config || typeof node.config === "object"&&!Array.isArray(node.config))
+      && (node.kind==="message"?validCanvasMessageChannels(node.config):node.config?.additionalChannels===undefined))
     && graph.edges.every(edge => Array.isArray(edge) && edge.length === 2 && edge.every(id => typeof id === "string"))
     && (graph.variants === undefined || Array.isArray(graph.variants) && graph.variants.every(variant => variant && typeof variant.id === "string" && typeof variant.name === "string" && Number.isFinite(variant.weight)));
 }
@@ -72,26 +75,38 @@ export function validateCanvasGraph(graph: CanvasGraph): string[] {
   for (const node of graph.nodes) {
     if (node.kind === "branch") {
       const targets=node.config?.branchTargets as {yes?:string;no?:string}|undefined;
-      if (targets ? !targets.yes || !targets.no || outgoing(node.id).length>2 : outgoing(node.id).length!==2) issues.push(`Action path “${node.label}” needs exactly two routes.`);
+      if (targets ? Object.values(targets).some(target=>target&&!outgoing(node.id).includes(target)) || outgoing(node.id).length>2 : outgoing(node.id).length>2) issues.push(`Action path “${node.label}” supports up to two routes.`);
     }
     const maxRoutes=node.kind==='entry'&&graph.variants?.length?Math.max(1,graph.variants.length):canvasMaxRoutes(node);
     if (node.kind !== "branch" && outgoing(node.id).length > maxRoutes) issues.push(`Step “${node.label}” supports only ${maxRoutes===1?'one':maxRoutes} outgoing route${maxRoutes===1?'':'s'}.`);
     if (node.kind === "delay" && !node.config?.delayMode && (!Number.isFinite(node.config?.durationHours) || Number(node.config?.durationHours) <= 0)) issues.push(`Set a positive delay on “${node.label}”.`);
     if(node.kind==='action_paths')for(const path of canvasPaths(node))for(const trigger of path.triggers??[])issues.push(...canvasTriggerIssues(trigger));
-    if(node.kind==='message')issues.push(...canvasDeliveryIssues(node.config??{}));
+    if(node.kind==='message'&&!validCanvasMessageChannels(node.config))issues.push(`Choose distinct supported channels on “${node.label}”.`);
     if(node.kind==='optimizer')issues.push(...canvasOptimizerIssues(node.config??{}));
-    if (node.kind === "message" && (!node.config?.channel || !node.config?.message?.trim()&&!(node.config?.channel==='sms'&&(node.config?.channelValues as {mediaUrl?:string})?.mediaUrl))) issues.push(`Configure a channel and message on “${node.label}”.`);
-    if (node.kind === "message" && node.config?.channel === "sms" && !node.config.subscriptionGroupId) issues.push(`Select an SMS subscription group on “${node.label}”.`);
-    if(node.kind==='message'&&node.config?.channel==='sms'){
-      issues.push(...channelConfigurationIssues({channel:'sms',body:node.config.message,config:node.config}));
-      if(node.config.intelligentTiming&&node.config.timingFallback==='custom'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(node.config.timingTime??'17:00')))issues.push(`Choose a valid Intelligent Timing fallback time on “${node.label}”.`);
-    }
-    if (node.kind === "message" && node.config?.channel === "whatsapp") {
-      if (!node.config.subscriptionGroupId) issues.push(`Select a WhatsApp subscription group on “${node.label}”.`);
-      issues.push(...validateWhatsAppCampaign({ body: node.config.message, config: node.config }));
+    if(node.kind==='message'&&validCanvasMessageChannels(node.config)){
+      const configs=canvasMessageConfigs(node.config);
+      if(!configs.length)issues.push(`Configure a channel and message on “${node.label}”.`);
+      for(const config of configs){
+        issues.push(...canvasDeliveryIssues(config));
+        if(config.channel==='webhook'){
+          const variants=normalizeWebhookVariants({body:config.message,config});
+          if(variants.some(variant=>!variant.url.trim()))issues.push(`Configure the Webhook URL on “${node.label}”.`);
+        }else if(config.channel==='kakao'){
+          issues.push(...channelConfigurationIssues({channel:'kakao',config}));
+        }else if(!config.message?.trim()&&!(config.channel==='sms'&&(config.channelValues as {mediaUrl?:string})?.mediaUrl))issues.push(configs.length===1?`Configure a channel and message on “${node.label}”.`:`Configure the ${config.channel} message on “${node.label}”.`);
+        if(config.channel==='sms'){
+          if(!config.subscriptionGroupId)issues.push(`Select an SMS subscription group on “${node.label}”.`);
+          issues.push(...channelConfigurationIssues({channel:'sms',body:config.message,config}));
+          if(config.intelligentTiming&&config.timingFallback==='custom'&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(config.timingTime??'17:00')))issues.push(`Choose a valid Intelligent Timing fallback time on “${node.label}”.`);
+        }
+        if(config.channel==='whatsapp'){
+          if(!config.subscriptionGroupId)issues.push(`Select a WhatsApp subscription group on “${node.label}”.`);
+          issues.push(...validateWhatsAppCampaign({body:config.message,config}));
+        }
+      }
     }
     if (node.kind === "branch" && !Array.isArray(node.config?.filterGroups) && !(Array.isArray(node.config?.segmentIds)&&node.config.segmentIds.length) && (!node.config?.attribute || !["country", "lifecycle", "subscribed"].includes(node.config.attribute) || !node.config?.value)) issues.push(`Configure the condition on “${node.label}”.`);
-    if (node.kind === "update" && !node.config?.updateMode && (!node.config?.attribute || typeof node.config.value !== "string")) issues.push(`Configure an attribute and value on “${node.label}”.`);
+    if (node.kind === "update" && !node.config?.updateMode && !Array.isArray(node.config?.updates) && (!node.config?.attribute || typeof node.config.value !== "string")) issues.push(`Configure an attribute and value on “${node.label}”.`);
     if (node.kind === "update" && node.config?.attribute === "subscribed" && !["true", "false"].includes(String(node.config.value))) issues.push(`Set subscribed to true or false on “${node.label}”.`);
     if(node.config?.delayMode||node.config?.updateMode||Array.isArray(node.config?.filterGroups)||['context','audience_paths','experiment_paths','action_paths','agent','destination','feature_flag','audience_sync'].includes(node.kind))issues.push(...canvasStepIssues(node));
     for(const target of [...Object.values((node.config?.branchTargets??{}) as Record<string,string>),...(Array.isArray(node.config?.paths)?node.config.paths as Array<{nextNodeId?:string}>:[]).flatMap(path=>path.nextNodeId?[path.nextNodeId]:[])])if(!ids.has(target)||!outgoing(node.id).includes(target))issues.push(`Connect an available destination for “${node.label}”.`);

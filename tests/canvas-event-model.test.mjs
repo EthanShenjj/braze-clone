@@ -59,7 +59,7 @@ test('profile changes detect nested edits and removals while preserving source s
  const before={id:'old-id',firstName:'Sam',email:'',workspaceId:'old',attributes:{workspace_id:'old',tier:'silver',address:{city:'SF',country:'US'},deleted:'gone',items:[1,2],same:{a:1,b:2}}};
  const after={id:'new-id',firstName:'Samuel',email:'sam@example.test',workspaceId:'new',attributes:{workspace_id:'new',tier:'gold',address:{city:'NY',country:'US'},items:[2,1],same:{b:2,a:1}}};
  const events=canvasProfileRuntimeChanges(before,after,base),attributes=events.filter(event=>event.kind==='attribute');
- assert.deepEqual(attributes.map(event=>event.attribute),['address','address.city','deleted','email','first_name','items','tier']);
+ assert.deepEqual(attributes.map(event=>event.attribute),['address','address.city','deleted','email','first_name','tier']);
  assert.deepEqual(attributes.find(event=>event.attribute==='address.city')?.previousValue,'SF');assert.deepEqual(attributes.find(event=>event.attribute==='address.city')?.value,'NY');
  const removed=attributes.find(event=>event.attribute==='deleted');assert.equal(removed?.previousValue,'gone');assert.equal(removed?.value,undefined);assert.equal(removed?.properties.removed,true);
  assert.equal(events.filter(event=>event.kind==='email_added').length,1);

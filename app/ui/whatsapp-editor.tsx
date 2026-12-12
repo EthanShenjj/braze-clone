@@ -7,10 +7,9 @@ import {
   Trash2, Video,
 } from "lucide-react";
 import {
-  whatsAppComposeStage, getWhatsAppTemplate, normalizeWhatsAppVariants, prepareWhatsAppMessage, validateWhatsAppCampaign, validateWhatsAppTemplate, whatsAppTemplateVariables,
-  customWhatsAppTemplates, renderWhatsAppVariant, upsertCustomWhatsAppTemplate, whatsappTemplates,
+  whatsAppComposeStage, findWhatsAppTemplate, normalizeWhatsAppVariants, prepareWhatsAppMessage, validateWhatsAppCampaign, validateWhatsAppTemplate, whatsAppTemplateVariables,
+  customWhatsAppTemplates, renderWhatsAppVariant, upsertCustomWhatsAppTemplate, whatsappTemplates, whatsAppSubscriptionGroupId,
   type WhatsAppResponseLayout, type WhatsAppTemplate, type WhatsAppVariant,
-  type WhatsAppCampaignLike,
 } from "@/lib/whatsapp-model";
 import { smsLanguages } from "@/lib/sms-model";
 import { LiquidButton } from "./channel-personalization";
@@ -29,16 +28,10 @@ const responseLayouts: Array<{ value: WhatsAppResponseLayout; label: string; hel
   { value: "product", label:"Meta Product Messages",help:"Share a single product, multiple products, or an entire Meta catalog",icon:MessageSquareText },
 ];
 
-function displayTemplate(templateId: string, extras?: ReturnType<typeof customWhatsAppTemplates>) {
-  const template = getWhatsAppTemplate(templateId, extras);
-  return `${template.name} · ${template.language}`;
-}
-
 export default function WhatsAppEditor({ draft, update, notify = () => {}, canvasId, nodeId }: { canvasId?: string; nodeId?: string; draft: CampaignLike; update: (patch: { body?: string; config?: Record<string, unknown> }) => void; notify?: (m: string) => void }) {
   const channelValues = (draft.config?.channelValues ?? {}) as Record<string, unknown>;
-  const variants = normalizeWhatsAppVariants(draft);
+  const variants = normalizeWhatsAppVariants(draft).map(variant=>({...variant,subscriptionGroupId:whatsAppSubscriptionGroupId(variant,draft.config)}));
   const customTemplates = customWhatsAppTemplates(draft);
-  const templateFor = (id: string) => getWhatsAppTemplate(id, customTemplates);
   const [selected, setSelected] = useState(0);
   const [providerConfigured,setProviderConfigured]=useState(false),[syncError,setSyncError]=useState("");
   useEffect(()=>{fetch("/api/whatsapp/templates?capability=true").then(r=>r.json()).then(p=>setProviderConfigured(p.configured===true)).catch(()=>{});},[]);
@@ -52,11 +45,12 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
 
   const saveVariants = (next: WhatsAppVariant[], nextSelected = selected, templates = customTemplates, setupStage = draft.config?.whatsappSetupStage) => {
     const first = next[0];
-    const template = getWhatsAppTemplate(first.templateId, templates);
+    const template = first.messageTypeChosen && first.mode === "template" ? findWhatsAppTemplate(first.templateId, templates) : undefined;
     update({
-      body: renderWhatsAppVariant(first, templates),
+      body: first.messageTypeChosen ? renderWhatsAppVariant(first, templates) : "",
       config: {
         ...draft.config,
+        subscriptionGroupId: first.subscriptionGroupId,
         whatsappVariants: next,
         whatsappSetupStage: setupStage,
         whatsappCustomTemplates: templates,
@@ -64,9 +58,9 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
           ...((draft.config?.channelValues ?? {}) as Record<string, unknown>),
           messageMode: first.mode,
           businessAccount: first.businessAccount,
-          template: `${template.name} · ${template.status}`,
-          language: first.language,
-          headerMedia: first.headerType === "image" ? "Image" : "None",
+          template: template ? `${template.name} · ${template.status}` : null,
+          language: template?.language ?? (first.mode === "response" ? first.language : null),
+          headerMedia: template ? template.headerType === "image" ? "Image" : template.headerType === "text" ? "Text" : "None" : null,
         },
       },
     });
@@ -75,11 +69,13 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
 
   const patchActive = (patch: Partial<WhatsAppVariant>) => saveVariants(variants.map((variant, index) => index === selected ? { ...variant, ...patch } : variant),selected,customTemplates,patch.responseLayoutChosen ? "editor" : draft.config?.whatsappSetupStage);
   const chooseTemplate = (templateId: string) => {
-    const template = templateFor(templateId);
+    const template = findWhatsAppTemplate(templateId, customTemplates);
+    if (!template) return;
     patchActive({
       templateId,
       language: template.language,
       headerType: template.headerType,
+      headerUrl: "",
       variables: template.variables.map(variable => ({ ...variable, value: variable.example })),
       buttonUrl: template.button.url ?? "",
     });
@@ -100,76 +96,104 @@ export default function WhatsAppEditor({ draft, update, notify = () => {}, canva
     saveVariants(next, Math.max(0, selected - 1));
   };
 
-  const selectType = (mode: WhatsAppVariant["mode"]) => { saveVariants(variants.map((variant,index)=>index===selected?{...variant,mode,messageTypeChosen:true,...(mode==="response"&&!variant.messageTypeChosen?{responseBody:"",language:"en"}:{})}:variant),selected,customTemplates,mode==="response"&&!active.responseLayoutChosen?"layout":"editor"); setTab("compose"); };
-  const templateComposer = (management = false) => <TemplateComposer management={management} variant={active} patch={patchActive} chooseTemplate={chooseTemplate} customTemplates={customTemplates} draft={draft} update={update} onTemplateCreated={template => { const templates = upsertCustomWhatsAppTemplate(draft, template); const next = variants.map((variant, index) => index === selected ? { ...variant, templateId: template.id, language: template.language, headerType: template.headerType, variables: template.variables.map(variable => ({ ...variable, value: variable.example })), buttonUrl: template.button.url ?? "" } : variant); saveVariants(next, selected, templates); }}/ >;
-  const accountName = groups.find(group=>group.id===draft.config?.subscriptionGroupId)?.businessAccountName ?? String(channelValues.businessAccountName ?? (active.businessAccount === "demo_waba" ? "Not specified" : active.businessAccount));
+  const selectType = (mode: WhatsAppVariant["mode"]) => {
+    const next = variants.map((variant, index) => {
+      if (index !== selected) return variant;
+      const template = findWhatsAppTemplate(variant.templateId, customTemplates);
+      const language = mode === "template" ? template?.language ?? "" : variant.responseLanguages?.[0] ?? "en";
+      return { ...variant, mode, messageTypeChosen: true, language };
+    });
+    saveVariants(next, selected, customTemplates, mode === "response" && !active.responseLayoutChosen ? "layout" : "editor");
+    setTab("compose");
+  };
+  const templateComposer = () => <TemplateComposer key={active.id} providerConfigured={providerConfigured} variant={active} patch={patchActive} chooseTemplate={chooseTemplate} customTemplates={customTemplates} onTemplateCreated={template => {
+    const templates = upsertCustomWhatsAppTemplate(draft, template);
+    const next = variants.map((variant, index) => index === selected ? {
+      ...variant, templateId: template.id, language: template.language, headerType: template.headerType,
+      headerUrl: "", variables: template.variables.map(variable => ({ ...variable, value: variable.example })), buttonUrl: template.button.url ?? "",
+    } : variant);
+    saveVariants(next, selected, templates);
+  }}/>;
+  const accountName = groups.find(group=>group.id===active.subscriptionGroupId)?.businessAccountName ?? String(channelValues.businessAccountName ?? (active.businessAccount === "demo_waba" ? "Not specified" : active.businessAccount));
   return <div className={styles.workspace}>
     <p className={styles.composeHelp}>{active.mode === "response" ? "Compose a response to a user message within a 24-hour window." : "Send an approved WhatsApp template."}</p>
     <div className={styles.variantBar}><div><h3>Variants</h3><div className={styles.variantTabs} role="tablist" aria-label="WhatsApp variants">{variants.map((variant,index)=><button type="button" role="tab" aria-selected={index===selected} className={index===selected?styles.activeTab:""} onClick={()=>{setSelected(index);setLayout(null);}} key={variant.id}>{variant.name}</button>)}<button type="button" className={styles.addTab} aria-label="Add variant" disabled={variants.length>=8} onClick={addVariant}><Plus size={16}/></button></div></div><div className={styles.variantActions}><button type="button" className={styles.iconAction} aria-label="Duplicate variant" disabled={variants.length>=8} onClick={duplicateVariant}><Copy size={15}/></button><button type="button" className={styles.iconAction} aria-label="Delete variant" disabled={variants.length===1} onClick={removeVariant}><Trash2 size={15}/></button></div></div>
-    <section className={styles.sendingIdentity}><label>Subscription Group<select aria-label="WhatsApp subscription group" value={String(draft.config?.subscriptionGroupId??"")} onChange={event=>{const group=groups.find(item=>item.id===event.target.value);update({config:{...draft.config,subscriptionGroupId:group?.id,whatsappVariants:variants.map(variant=>({...variant,subscriptionGroup:group?.name??""}))}});}}><option value="">Select a subscription group</option>{groups.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}</select></label>{stage!=="subscription"&&<div><span>WhatsApp business account</span><p>{accountName}</p></div>}</section>
+    <section className={styles.sendingIdentity}><label>Subscription Group<select aria-label="WhatsApp subscription group" value={active.subscriptionGroupId} onChange={event=>{const group=groups.find(item=>item.id===event.target.value);patchActive({subscriptionGroupId:group?.id??"",subscriptionGroup:group?.name??""});}}><option value="">Select a subscription group</option>{groups.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}</select></label>{stage!=="subscription"&&<div><span>WhatsApp business account</span><p>{accountName}</p></div>}</section>
     {(stage==="type"||stage==="layout")&&<><section className={styles.typeSelection}><h3>Message type</h3><div className={styles.modeCards} role="radiogroup" aria-label="Message type">{[{mode:"template" as const,label:"WhatsApp Template Message",help:"Required to start a business-initiated conversation. Pre-selected Liquid variables and media can be added to approved templates."},{mode:"response" as const,label:"Response Message",help:"Compose responses to user messages within a 24-hour window with images, Liquid variables, and quick replies."}].map(item=><button type="button" role="radio" aria-checked={stage!=="type"&&active.mode===item.mode} className={stage!=="type"&&active.mode===item.mode?styles.selectedMode:""} onClick={()=>selectType(item.mode)} key={item.mode}><span className={styles.radioDot}/><span><b>{item.label}</b><small>{item.help}</small></span></button>)}</div></section>{stage==="layout"&&<section className={styles.layoutSelection}><h3>Select a Response Message layout</h3><div className={styles.layoutGrid} role="radiogroup" aria-label="Response Message layout">{responseLayouts.map(item=>{const Icon=item.icon;return <button type="button" role="radio" aria-checked={layout===item.value} className={layout===item.value?styles.selectedLayout:""} onClick={()=>setLayout(item.value)} key={item.value}><Icon size={28}/><b>{item.value==="carousel"&&<em>New</em>}{item.label}</b><small>{item.help}</small></button>;})}</div><div className={styles.layoutFooter}><button type="button" className="primary" disabled={!layout} onClick={()=>patchActive({responseLayout:layout!,responseLayoutChosen:true})}>Select layout</button></div></section>}</>}
-    {stage==="editor"&&<><div className={styles.typeControl}><label>{active.mode==="response"?"Response Message layout":"Message type"}{active.mode==="response"?<select aria-label="Response Message layout" value={active.responseLayout} onChange={event=>patchActive({responseLayout:event.target.value as WhatsAppResponseLayout,responseLayoutChosen:true})}>{responseLayouts.map(item=><option key={item.value} value={item.value}>{item.label.replace(" Message","")}</option>)}</select>:<p>WhatsApp Template Message</p>}</label><button type="button" className="secondary" onClick={()=>saveVariants(variants,selected,customTemplates,"type")}>Change message type</button></div>{active.mode==="response"&&<p className={styles.responseRule}>Response messages can only be sent in response to a user message within a 24 hour window.</p>}
-    <div className={styles.composer}><WhatsAppPreview key={active.id + ":" + active.responseLayout} variant={active} templates={customTemplates}/><div className={styles.formColumn}><nav className={styles.composerTabs} aria-label="WhatsApp composer sections"><button type="button" aria-pressed={tab==="compose"} onClick={()=>setTab("compose")}>Compose</button><button type="button" aria-pressed={tab==="test"} onClick={()=>setTab("test")}>Test</button></nav>{tab==="compose"?(active.mode==="template"?templateComposer():<ResponseComposer key={active.id} variant={active} patch={patchActive}/>):<><WhatsAppTest draft={draft} variant={active} canvasId={canvasId} nodeId={nodeId}/><details className={styles.connectionTools}><summary>Connection and template tools</summary><p>{providerConfigured?"Meta template management is configured.":"Meta template management is not configured."}</p><label>Saved business account reference<input value={active.businessAccount} onChange={event=>patchActive({businessAccount:event.target.value})}/></label><button type="button" className="secondary" onClick={async()=>{setSyncError("");try{const response=await fetch("/api/whatsapp/templates"),payload=await response.json();if(!response.ok)throw new Error(payload.error);update({config:{...draft.config,whatsappCustomTemplates:payload.templates,channelValues:{...channelValues,lastTemplateSync:payload.syncedAt}}});notify(`${payload.templates.length} templates synchronized from Meta.`);}catch(error){setSyncError(error instanceof Error?error.message:"Synchronization failed.");}}}><RefreshCw size={15}/> Sync templates</button>{syncError&&<p role="alert">{syncError}</p>}{templateComposer(true)}</details></>}</div></div></>}
+    {stage==="editor"&&<><div className={styles.typeControl}><label>{active.mode==="response"?"Response Message layout":"Message type"}{active.mode==="response"?<select aria-label="Response Message layout" value={active.responseLayout} onChange={event=>patchActive({responseLayout:event.target.value as WhatsAppResponseLayout,responseLayoutChosen:true})}>{responseLayouts.map(item=><option key={item.value} value={item.value}>{item.label.replace(" Message","")}</option>)}</select>:<p>WhatsApp Template Message</p>}</label><button type="button" className="secondary" onClick={()=>patchActive({messageTypeChosen:false})}>Change message type</button></div>{active.mode==="response"&&<p className={styles.responseRule}>Response messages can only be sent in response to a user message within a 24 hour window.</p>}
+    <div className={styles.composer}><WhatsAppPreview key={active.id + ":" + active.responseLayout} variant={active} templates={customTemplates}/><div className={styles.formColumn}><nav className={styles.composerTabs} aria-label="WhatsApp composer sections"><button type="button" aria-pressed={tab==="compose"} onClick={()=>setTab("compose")}>Compose</button><button type="button" aria-pressed={tab==="test"} onClick={()=>setTab("test")}>Test</button></nav>{tab==="compose"?(active.mode==="template"?templateComposer():<ResponseComposer key={active.id} variant={active} patch={patchActive}/>):<><WhatsAppTest draft={draft} variant={active} canvasId={canvasId} nodeId={nodeId}/><details className={styles.connectionTools}><summary>Connection and template tools</summary><p>{providerConfigured?"Meta template management is configured.":"Meta template management is not configured."}</p><label>Saved business account reference<input value={active.businessAccount} onChange={event=>patchActive({businessAccount:event.target.value})}/></label><button type="button" className="secondary" onClick={async()=>{setSyncError("");try{const response=await fetch("/api/whatsapp/templates"),payload=await response.json();if(!response.ok)throw new Error(payload.error);update({config:{...draft.config,whatsappCustomTemplates:payload.templates,channelValues:{...channelValues,lastTemplateSync:payload.syncedAt}}});notify(`${payload.templates.length} templates synchronized from Meta.`);}catch(error){setSyncError(error instanceof Error?error.message:"Synchronization failed.");}}}><RefreshCw size={15}/> Sync templates</button>{syncError&&<p role="alert">{syncError}</p>}</details></>}</div></div></>}
   </div>;
 }
 
-function TemplateComposer({ management = false, variant, patch, chooseTemplate, customTemplates, draft, update, onTemplateCreated }: { management?: boolean; onTemplateCreated: (template: WhatsAppTemplate) => void; variant: WhatsAppVariant; patch: (patch: Partial<WhatsAppVariant>) => void; chooseTemplate: (templateId: string) => void; customTemplates: WhatsAppTemplate[]; draft: WhatsAppCampaignLike; update: (patch: { body?: string; config?: Record<string, unknown> }) => void }) {
-  const template = getWhatsAppTemplate(variant.templateId, customTemplates);
-  const [listOpen, setListOpen] = useState(false);
+function TemplateComposer({ providerConfigured, variant, patch, chooseTemplate, customTemplates, onTemplateCreated }: { providerConfigured: boolean; onTemplateCreated: (template: WhatsAppTemplate) => void; variant: WhatsAppVariant; patch: (patch: Partial<WhatsAppVariant>) => void; chooseTemplate: (templateId: string) => void; customTemplates: WhatsAppTemplate[] }) {
+  const template = findWhatsAppTemplate(variant.templateId, customTemplates);
   const [submitOpen, setSubmitOpen] = useState(false);
-  const allTemplates = [...customTemplates, ...whatsappTemplates];
-  const [form, setForm] = useState({ name: "", category: "Marketing", language: "English (US)", headerType: "none" as WhatsAppTemplate["headerType"], body: "Hi {{1}}, here is your offer: {{2}}", footer: "", headerText: "" });
+  const allTemplates = [...customTemplates, ...whatsappTemplates.filter(item => !customTemplates.some(custom => custom.id === item.id))];
+  const [form, setForm] = useState({ name: "", category: "Marketing" as WhatsAppTemplate["category"], language: "en_US", headerType: "none" as WhatsAppTemplate["headerType"], body: "", footer: "", headerText: "" });
   const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
   const submitTemplate = async () => {
-    if (!form.name.trim() || !form.body.trim()) return;
-    const id = `custom_${form.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 20)}_${Date.now().toString(36).slice(-4)}`;
-    const variableKeys = whatsAppTemplateVariables(form.body);
-    const next: WhatsAppTemplate = { id, name: form.name.trim(), language: form.language, category: form.category as WhatsAppTemplate["category"], status: "Pending", headerType: form.headerType, headerText: form.headerText, body: form.body, footer: form.footer, variables: variableKeys.map(key => ({ key, label: `Variable ${key}`, example: "example", fallback: "" })), button: { type: "quick_reply", label: "OK" } };
+    if (!providerConfigured || submitting) return;
+    const next: WhatsAppTemplate = {
+      ...form, id: `custom_${crypto.randomUUID()}`, name: form.name.trim(), status: "Pending",
+      variables: whatsAppTemplateVariables(form.body).map(key => ({ key, label: `Variable ${key}`, example: "example", fallback: "" })),
+      button: { type: "quick_reply", label: "" }, buttons: [],
+    };
     const issues = validateWhatsAppTemplate(next);
     if (issues.length) { setFormError(issues.join(" ")); return; }
+
     setFormError("");
-    try {const response=await fetch("/api/whatsapp/templates",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)}),result=await response.json();if(!response.ok)throw new Error(result.error);onTemplateCreated(result);setSubmitOpen(false);}catch(e){setFormError(e instanceof Error?e.message:"Submission failed.");}
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/whatsapp/templates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      onTemplateCreated(result);
+      setSubmitOpen(false);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Submission failed.");
+    } finally {
+      setSubmitting(false);
+    }
   };
   return <>
     <section className={styles.section}>
-      <div className={styles.sectionHeading}><div><h3>Approved template</h3><p>Each language is a separate approved template.</p></div>{management && <button type="button" className={styles.textButton} aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>Manage templates</button>}</div>
-      {listOpen && <div className={styles.templateMeta} style={{ display: "block", marginBottom: 10 }}>
-        {allTemplates.map(item => <button type="button" key={item.id} className={styles.textButton} style={{ display: "flex", width: "100%", justifyContent: "space-between", padding: "8px 4px" }} onClick={() => { chooseTemplate(item.id); setListOpen(false); }}>
-          <span><b>{item.name}</b> · {item.language}</span>
-          <span>{item.category}{variant.templateId === item.id ? " · ✓ in use" : ""}</span>
-        </button>)}
-      </div>}
-      <label>Template<select value={variant.templateId} onChange={event => chooseTemplate(event.target.value)}>{allTemplates.map(item => <option value={item.id} key={item.id}>{displayTemplate(item.id, customTemplates)} · {item.category} · {item.status}</option>)}</select></label>
-      {management && <button type="button" className={styles.textButton} style={{ fontWeight: 750, padding: "8px 4px" }} onClick={() => setSubmitOpen(!submitOpen)}>{submitOpen ? "Cancel submission" : "+ Submit template"}</button>}
-      {management && customTemplates.length > 0 && <div style={{ display: "grid", gap: 6, margin: "10px 0" }}>{customTemplates.filter(item => item.status === "Pending").map(item => <div key={item.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", border: "1px solid #e3dfe6", borderRadius: 6, fontSize: 11 }}>
-        <span style={{ flex: 1 }}><b>{item.name}</b> · {item.category} · <span style={{ color: "#a2701d" }}>Pending Meta review</span></span>
-      </div>)}</div>}
-      {management && <div className={styles.templateMeta}><span className={template.status === "Approved" ? styles.approved : styles.notReady}><Info size={14}/> {template.status}</span><span>{template.category}</span><span>{template.language}</span><span>{draft.config?.channelValues && (draft.config.channelValues as Record<string,unknown>).lastTemplateSync?`Last synced ${new Date(String((draft.config.channelValues as Record<string,unknown>).lastTemplateSync)).toLocaleString()}`:"Not synchronized"}</span></div>}
+      <div className={styles.sectionHeading}>
+        <div><h3>WhatsApp template</h3><p>Each language is a separate template.</p></div>
+        <button type="button" className={styles.textButton} aria-expanded={submitOpen} disabled={submitting} onClick={() => setSubmitOpen(!submitOpen)}>{submitOpen ? "Choose template from library" : "Create new template"}</button>
+      </div>
+      {!submitOpen && <>
+        <label>Template<select value={template?.id ?? ""} onChange={event => chooseTemplate(event.target.value)}>
+          <option value="" disabled>Select a template</option>
+          {allTemplates.map(item => <option value={item.id} key={item.id}>{item.name} · {item.language} · {item.category} · {item.status}</option>)}
+        </select></label>
+        {template?.status === "Pending" && <p role="status">This template is pending Meta review. You can prepare the message while it is under review.</p>}
+      </>}
     </section>
 
-    <section className={styles.section}>
+    {template && !submitOpen && <section className={styles.section}>
       <div className={styles.sectionHeading}><div><h3>Template content</h3><p>Approved copy is locked. Map each variable to recipient data or a fallback.</p></div><LockKeyhole size={16}/></div>
       {template.headerType === "text" && <div className={styles.lockedCopy}>{template.headerText}</div>}
       {template.headerType === "image" && <div className={styles.contentGroup}><div className={styles.contentLabel}><span><ImageIcon size={16}/> Header image</span><small>PNG or JPG · under 5 MB in production</small></div><label>Image URL<input value={variant.headerUrl} onChange={event => patch({ headerUrl: event.target.value })} placeholder="https://..."/></label></div>}
       <div className={styles.contentGroup}><div className={styles.contentLabel}><span><MessageSquareText size={16}/> Body</span><small>Approved template copy</small></div><div className={styles.lockedCopy}>{template.body}</div></div>
       <div className={styles.variableList}>{variant.variables.map((variable, index) => <div className={styles.variableRow} key={variable.key}><span className={styles.variableToken}>{`{{${variable.key}}}`}</span><div><b>{variable.label}</b><small>Example: {template.variables[index]?.example}</small></div><label>Value<input value={variable.value} onChange={event => patch({ variables: variant.variables.map(item => item.key === variable.key ? { ...item, value: event.target.value } : item) })}/></label><label>Fallback<input value={variable.fallback} onChange={event => patch({ variables: variant.variables.map(item => item.key === variable.key ? { ...item, fallback: event.target.value } : item) })}/></label></div>)}</div>
       {template.footer && <div className={styles.contentGroup}><div className={styles.contentLabel}><span><FileText size={16}/> Footer</span></div><div className={styles.lockedCopy}>{template.footer}</div></div>}
-      <div className={styles.contentGroup}><div className={styles.contentLabel}><span><MousePointerClick size={16}/> Button</span><small>{template.button.type.replaceAll("_", " ")}</small></div><div className={styles.buttonConfig}><span>{template.button.label}</span>{template.button.type === "website" && <label>Destination URL<input value={variant.buttonUrl} onChange={event => patch({ buttonUrl: event.target.value })} placeholder="https://example.com/path/{{1}}"/></label>}</div></div>
-      {template.status === "Pending" && <p style={{ color: "#a2701d", fontSize: 11, fontWeight: 750 }}>This template is pending Meta review and cannot be sent until approved.</p>}
-      {submitOpen && <section className={styles.liquidSection} style={{ marginTop: 14 }}>
-        <h3>Submit template for approval</h3>
-        <label>Template name<input aria-label="Template name" value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="e.g. shipping_update"/></label>
-        <label>Category<select aria-label="Template category" value={form.category} onChange={event => setForm({ ...form, category: event.target.value })}><option>Marketing</option><option>Utility</option><option>Authentication</option></select></label>
-        <label>Language<select aria-label="Template language" value={form.language} onChange={event => setForm({ ...form, language: event.target.value })}><option>English (US)</option><option>Chinese (Simplified)</option><option>Japanese</option><option>Korean</option></select></label>
-        <label>Header<select aria-label="Header type" value={form.headerType} onChange={event => setForm({ ...form, headerType: event.target.value as WhatsAppTemplate["headerType"] })}><option value="none">None</option><option value="text">Text</option><option value="image">Image</option></select></label>
-        {form.headerType === "text" && <label>Header text<input aria-label="Template header text" maxLength={60} value={form.headerText} onChange={event => setForm({ ...form, headerText: event.target.value })}/></label>}<label>Body <small>(use {'{{1}}'}, {'{{2}}'}… for variables)</small><textarea aria-label="Template body" value={form.body} onChange={event => setForm({ ...form, body: event.target.value })}/></label>
-        <label>Footer <small>(Optional)</small><input aria-label="Template footer" value={form.footer} onChange={event => setForm({ ...form, footer: event.target.value })}/></label>
-        {formError && <p role="alert">{formError}</p>}<div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="primary small" disabled={!form.name.trim() || !form.body.trim()} onClick={()=>void submitTemplate()}>Submit for approval</button>
-          <button type="button" className="secondary small" onClick={() => setSubmitOpen(false)}>Cancel</button>
-        </div>
-      </section>}
-    </section>
+      {template.button.label && <div className={styles.contentGroup}><div className={styles.contentLabel}><span><MousePointerClick size={16}/> Button</span><small>{template.button.type.replaceAll("_", " ")}</small></div><div className={styles.buttonConfig}><span>{template.button.label}</span>{template.button.type === "website" && <label>Destination URL<input value={variant.buttonUrl} onChange={event => patch({ buttonUrl: event.target.value })} placeholder="https://example.com/path/{{1}}"/></label>}</div></div>}
+    </section>}
+    {submitOpen && <section className={styles.section}>
+      <h3>Create a custom template</h3>
+      {!providerConfigured && <p role="status">Connect a Meta WhatsApp Business account to submit templates for approval.</p>}
+      <label>Template name<input value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} placeholder="e.g. shipping_update"/></label>
+      <label>Category<select value={form.category} onChange={event => setForm({ ...form, category: event.target.value as WhatsAppTemplate["category"] })}><option>Marketing</option><option>Utility</option></select></label>
+      <label>Language<select value={form.language} onChange={event => setForm({ ...form, language: event.target.value })}><option value="en_US">English (US)</option><option value="zh_CN">Chinese (Simplified)</option><option value="ja">Japanese</option><option value="ko">Korean</option></select></label>
+      <label>Header<select value={form.headerType} onChange={event => setForm({ ...form, headerType: event.target.value as WhatsAppTemplate["headerType"] })}><option value="none">None</option><option value="text">Text</option></select></label>
+      {form.headerType === "text" && <label>Header text<input maxLength={60} value={form.headerText} onChange={event => setForm({ ...form, headerText: event.target.value })}/></label>}
+      <label>Body <small>(use {'{{1}}'}, {'{{2}}'}… for variables)</small><textarea value={form.body} onChange={event => setForm({ ...form, body: event.target.value })}/></label>
+      <label>Footer <small>(Optional)</small><input value={form.footer} onChange={event => setForm({ ...form, footer: event.target.value })}/></label>
+      {formError && <p role="alert">{formError}</p>}
+      <button type="button" className="primary small" disabled={!providerConfigured || submitting || !form.name.trim() || !form.body.trim()} onClick={() => void submitTemplate()}>{submitting ? "Submitting…" : "Submit for approval"}</button>
+    </section>}
   </>;
 }
 
@@ -217,7 +241,7 @@ function EditableOptions({ title, help, values, limit, onChange }: { title: stri
 export function WhatsAppPreview({ variant, templates = [], profile }: { variant: WhatsAppVariant; templates?: WhatsAppTemplate[]; profile?: Record<string, unknown> }) {
   const [listOpen, setListOpen] = useState(false);
   const [reply, setReply] = useState("");
-  const template = getWhatsAppTemplate(variant.templateId, templates);
+  const template = findWhatsAppTemplate(variant.templateId, templates);
   const prepared = useMemo(() => {
     try { return prepareWhatsAppMessage(variant, templates, { language: variant.language ?? "en", ...profile }); }
     catch { return null; }
@@ -227,12 +251,12 @@ export function WhatsAppPreview({ variant, templates = [], profile }: { variant:
   const layout = response ? variant.responseLayout : "template";
   const mediaUrl = prepared?.mediaUrl ?? (response ? variant.responseMediaUrl : variant.headerUrl);
   const mediaType = response ? variant.responseMediaType : "image";
-  const showMedia = layout === "media" || layout === "quick_reply" && variant.responseHeaderType === "media" || layout === "template" && template.headerType === "image";
-  const header = prepared?.headerText ?? (response ? ["list", "cta", "flow"].includes(layout) || layout === "quick_reply" && variant.responseHeaderType === "text" ? variant.responseHeaderText : "" : template.headerText);
-  const footer = prepared?.footer ?? (response ? variant.responseFooter : template.footer);
+  const showMedia = layout === "media" || layout === "quick_reply" && variant.responseHeaderType === "media" || layout === "template" && template?.headerType === "image";
+  const header = prepared?.headerText ?? (response ? ["list", "cta", "flow"].includes(layout) || layout === "quick_reply" && variant.responseHeaderType === "text" ? variant.responseHeaderText : "" : template?.headerText);
+  const footer = prepared?.footer ?? (response ? variant.responseFooter : template?.footer);
   const buttons = prepared?.buttons ?? (response
     ? (layout === "quick_reply" ? variant.quickReplies.map(label => ({ label, type: "quick_reply" })) : layout === "cta" ? [{ label: variant.responseButtonText, type: "website" }] : [])
-    : (template.buttons ?? [template.button]));
+    : (template?.buttons ?? (template ? [template.button] : [])));
   const listSections = prepared?.listSections ?? variant.listSections;
   const listOptions = prepared?.listOptions ?? variant.listOptions;
   const carousel = prepared?.carouselCards ?? variant.carouselCards;
@@ -242,7 +266,7 @@ export function WhatsAppPreview({ variant, templates = [], profile }: { variant:
       <article className={styles.bubble}>
         {showMedia && <WhatsAppPreviewMedia key={mediaUrl} url={mediaUrl} type={mediaType}/>}
         {header && <b>{header}</b>}
-        <p>{message}</p>
+        <p>{response || template ? message : "Select a template to preview it."}</p>
         {footer && <small className={styles.footerText}>{footer}</small>}
         {buttons.filter(button => button.label).map((button, index) => <button type="button" key={index} onClick={() => setReply(button.label)}>{button.type === "quick_reply" ? <MessageCircle size={14}/> : <Link2 size={14}/>} {button.label}</button>)}
         {layout === "list" && <>
@@ -285,7 +309,7 @@ function WhatsAppTest({ draft, variant, canvasId, nodeId }: { draft: CampaignLik
   const [error, setError] = useState("");
   const extras = customWhatsAppTemplates(draft);
   const issues = validateWhatsAppCampaign({ config: { ...draft.config, whatsappVariants: [variant] } });
-  if (!draft.config?.subscriptionGroupId) issues.push("Select an active WhatsApp subscription group.");
+  if (!whatsAppSubscriptionGroupId(variant,draft.config)) issues.push("Select an active WhatsApp subscription group.");
   let profile: Record<string, unknown> = {};
   let jsonError = "";
   try { const parsed = JSON.parse(attributes); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); profile = parsed; } catch { jsonError = "Enter a JSON object for preview user attributes."; }

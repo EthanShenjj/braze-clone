@@ -7,6 +7,8 @@ import { workspaceModules } from "@/lib/workspace-modules";
 import ModuleManager from "./module-manager";
 import { ContentBlocksPage, CustomEventsPage, UserImport } from "./data-workspaces";
 import ApiIdentifiers from "./api-identifiers";
+import PerformanceOverview from "./performance-overview";
+import PushTestGateway from "./push-test-gateway";
 import { Badge, Card, Empty, FormField, Modal, Notice, ResourceTable, Tabs, WorkspacePage, downloadCsv, downloadJson, postAction, requestJson, styles, useRows, type WorkspaceRow } from "./workspace-kit";
 
 const groups: Record<string, { title: string; description: string; pages: string[] }> = {
@@ -16,7 +18,7 @@ const groups: Record<string, { title: string; description: string; pages: string
   analytics: { title: "Analytics", description: "Measure engagement, custom events, revenue and conversion outcomes.", pages: ["predictive-churn", "predictive-events", "report-builder", "custom-events-report", "global-control-group-report", "query-builder", "engagement-reports", "revenue-report", "segment-insights", "dashboard-builder", "email-performance", "push-performance", "sms-mms-rcs-performance", "conversions"] },
   partners: { title: "Partner Integrations", description: "Connect technology partners, export events with Currents and configure data sharing.", pages: ["technology-partners", "currents", "data-sharing", "solutions-partners"] },
   data: { title: "Data Settings", description: "Manage data collection, import sources and user profile transformations.", pages: ["custom-attributes", "custom-events", "catalogs", "import-users", "promotion-codes", "products", "cloud-data-ingestion", "data-transformation"] },
-  settings: { title: "Settings", description: "Manage applications, channels, governance and workspace access.", pages: ["app-settings", "apis-and-identifiers", "message-activity-log", "event-user-log", "internal-groups", "exports-log", "tag-management", "email-preferences", "frequency-capping-rules", "push-settings", "approval-workflow", "localization-settings", "banner-placements", "brand-guidelines", "messaging-rate-limits", "billing", "user-management"] },
+  settings: { title: "Settings", description: "Manage applications, channels, governance and workspace access.", pages: ["app-settings", "webhook-credentials", "apis-and-identifiers", "message-activity-log", "event-user-log", "internal-groups", "exports-log", "tag-management", "email-preferences", "frequency-capping-rules", "message-prioritization", "push-settings", "approval-workflow", "localization-settings", "banner-placements", "brand-guidelines", "messaging-rate-limits", "billing", "user-management"] },
   agents: { title: "Agent Console", description: "Configure Canvas, data and catalog agents, and review their execution results.", pages: ["canvas-step-agents", "data-agents", "catalog-agents", "ai-decisioning"] },
 };
 export const workspaceTitle = (page: string) => workspaceModules[page]?.title ?? ({ canvas: "Canvas", campaigns: "Campaigns", "sms-mms-rcs-performance": "SMS/MMS/RCS Performance", "apis-and-identifiers": "APIs and Identifiers", "messaging-diagnostics": "Messaging Observability" } as Record<string, string>)[page] ?? page.split("-").map(v => v[0]?.toUpperCase() + v.slice(1)).join(" ");
@@ -29,7 +31,8 @@ export function SupplementaryWorkspace({ page, workspaceId, notify, openPage }: 
   if (page === "custom-events") return <CustomEventsPage/>;
   if (page === "content-blocks") return <ContentBlocksPage notify={notify}/>;
   if (page === "import-users") return <UserImport notify={notify}/>;
-  if (page === "performance") return <PerformanceOverview/>;
+  if (page === "performance") return <PerformanceOverview key={workspaceId} workspaceId={workspaceId}/>;
+  if (page === "push-settings") return <><ModuleManager key={workspaceId} page={page} workspaceId={workspaceId} notify={notify}/><div className={`page-content ${styles.page}`}><PushTestGateway key={workspaceId} workspaceId={workspaceId}/></div></>;
   if (page === "getting-started") return <GettingStartedPage openPage={openPage}/>;
   if (page === "messaging-diagnostics") return <MessagingDiagnostics workspaceId={workspaceId}/>;
   if (page === "message-activity-log") return <MessagingDiagnostics title="Message Activity Log" workspaceId={workspaceId}/>;
@@ -293,20 +296,6 @@ function ApprovalWorkspace({ notify }: { notify: (s: string) => void }) {
 }
 function SolutionsPartners() { return <WorkspacePage title="Solutions Partners" description="Find implementation and strategy partners in the Braze partner ecosystem."><Card title="Braze partner directory"><p>Explore certified agencies and service partners by region and specialty.</p><a className="primary" href="https://www.braze.com/partners" target="_blank" rel="noreferrer">Browse official partners</a></Card></WorkspacePage>; }
 
-function PerformanceOverview() {
-  type Result = { usage: Record<string, number>; userEvents: WorkspaceRow[]; audit: Array<{ entity_type: string; action: string; created_at: string; entity_id: string }>; apps: WorkspaceRow[] };
-  const [data, setData] = useState<Result>(); const [error, setError] = useState(""); const [days, setDays] = useState("30"); const [app, setApp] = useState("All"); const [statistic, setStatistic] = useState("Sessions");
-  useEffect(() => { void requestJson<Result>("/api/workspace/performance").then(setData).catch(e => setError(e.message)); }, []);
-  const since = new Date(Date.now() - Number(days) * 86400000).toISOString().slice(0, 10);
-  const sessions = data?.userEvents.filter(r => ["session_start", "Start Session", "Starts Session"].includes(r.name) && (app === "All" || (r.data.properties as Record<string, unknown>)?.appId === app)) ?? [];
-  const current = sessions.filter(r => String(r.data.createdAt).slice(0, 10) >= since); const mau = new Set(current.map(r => r.data.userId)).size;
-  const daily = Array.from({ length: Number(days) }, (_, i) => { const date = new Date(Date.now() - (Number(days) - 1 - i) * 86400000).toISOString().slice(0, 10); const daySessions = current.filter(r => String(r.data.createdAt).startsWith(date)); return { date, sessions: daySessions.length, users: new Set(daySessions.map(r => r.data.userId)).size }; });
-  const dau = daily.reduce((n, r) => n + r.users, 0) / Number(days); const dailySessions = current.length / Number(days);
-  const newUsers = data?.audit.filter(a => a.entity_type === "user" && ["created", "imported"].includes(a.action) && a.created_at.slice(0, 10) >= since).length ?? 0;
-  const metrics = [["Monthly Active Users", mau.toLocaleString()], ["Daily Active Users (AVERAGE)", dau.toFixed(2)], ["New Users (TOTAL)", newUsers.toLocaleString()], ["Stickiness (AVERAGE)", `${mau ? (dau / mau * 100).toFixed(2) : "0.00"}%`], ["Daily Sessions (AVERAGE)", dailySessions.toFixed(2)], ["Daily Sessions Per MAU (AVERAGE)", mau ? (dailySessions / mau).toFixed(2) : "0.00"]];
-  const value = (d: typeof daily[number]) => statistic === "Sessions" ? d.sessions : d.users;
-  return <WorkspacePage title="Performance overview" description="User and session metrics calculated from recorded profile activity.">{error && <Notice error>{error}</Notice>}<div className={styles.toolbar}><Badge>Users {data?.usage.users.toLocaleString() ?? "…"}</Badge><Badge>Lifetime sessions {sessions.length.toLocaleString()}</Badge><FormField label="Date range"><select value={days} onChange={e => setDays(e.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></FormField><FormField label="App"><select value={app} onChange={e => setApp(e.target.value)}><option value="All">All apps</option>{data?.apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></FormField></div><div className={styles.grid3}>{metrics.map(([name, value]) => <div className={styles.metric} key={name}><span>{name}</span><b>{value}</b></div>)}</div><Card title="Performance Over Time" actions={<select aria-label="Statistics for" value={statistic} onChange={e => setStatistic(e.target.value)}><option>Sessions</option><option>Active users</option></select>}>{current.length ? <div className={styles.chart}>{daily.map(d => <div key={d.date} title={`${d.date}: ${value(d)}`} style={{ height: `${value(d) / Math.max(1, ...daily.map(value)) * 100}%` }}/>)}</div> : <Empty>No session activity has been recorded for this range.</Empty>}</Card></WorkspacePage>;
-}
 function GettingStartedPage({ openPage }: { openPage: (p: string) => void }) {
   const store = useRows("getting-started"); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const completed = (store.rows[0]?.data.completed ?? []) as string[];
   const tasks = [{ id: "app", title: "Connect your app or website", detail: "Register an application and configure the SDK.", page: "app-settings" }, { id: "audience", title: "Bring your audience to Braze", detail: "Import user profiles and inspect their attributes.", page: "import-users" }, { id: "segment", title: "Build a targeted segment", detail: "Define your first audience using profile filters.", page: "segments" }, { id: "message", title: "Create your first campaign", detail: "Compose a message and preview it before launch.", page: "campaigns" }, { id: "journey", title: "Build a customer journey", detail: "Connect message and decision steps in Canvas.", page: "canvas" }, { id: "report", title: "Measure your results", detail: "Review delivery and engagement data.", page: "engagement-reports" }];

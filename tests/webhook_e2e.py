@@ -15,6 +15,8 @@ def main() -> None:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         browser_errors: list[str] = []
+        credential_requests = []
+        page.on("request", lambda request: credential_requests.append(request.url) if "/api/resources/webhook-credentials?" in request.url else None)
         page.on("console", lambda message: browser_errors.append(message.text) if message.type == "error" else None)
         page.on("pageerror", lambda error: browser_errors.append(str(error)))
         campaign_id = "cmp_e2e_webhook"
@@ -45,25 +47,27 @@ def main() -> None:
         assert created.ok, created.text()
 
         page.goto(f"{BASE_URL}/engagement/campaigns/{campaign_id}?step=compose", wait_until="networkidle")
-        page.get_by_role("heading", name="Compose Webhook").wait_for(timeout=10_000)
+        page.get_by_role("heading", name="Compose Webhook", level=3).wait_for(timeout=10_000)
         assert page.get_by_label("Webhook URL").input_value().startswith("https://hooks.example.com")
         assert page.get_by_label("HTTP method").locator("option").all_text_contents() == ["POST", "GET", "PUT", "DELETE"]
-        assert page.get_by_text("Live webhook delivery disabled").is_visible()
-        page.get_by_text("zh-CN", exact=True).click()
-        assert "你好" in page.locator(".webhook-preview pre").inner_text()
-        assert "••••••••" in page.locator(".webhook-preview pre").inner_text()
+        page.locator(".webhook-editor").get_by_role("button",name="zh-CN",exact=True).click()
+        assert "你好" in page.locator(".webhook-editor pre").first.inner_text()
+        assert "••••••••" in page.locator(".webhook-editor pre").first.inner_text()
         page.screenshot(path=str(ARTIFACTS / "webhook-compose.png"), full_page=True)
 
+        page.locator(".webhook-editor").get_by_role("button",name="Test",exact=True).click()
         page.get_by_role("button", name="Test webhook").click()
-        page.get_by_role("heading", name="Preview and test").wait_for(timeout=10_000)
-        page.get_by_role("button", name="Send test").click()
-        page.get_by_text("blocked", exact=False).wait_for(timeout=10_000)
-        assert "WEBHOOK_DELIVERY_ENABLED" in page.locator(".webhook-test-result pre").inner_text()
+        with page.expect_response(lambda r:r.url.endswith("/test") and r.request.method=="POST") as result:
+            page.get_by_role("button", name="Send test", exact=True).click()
+        assert result.value.ok,result.value.text()
         page.screenshot(path=str(ARTIFACTS / "webhook-test-blocked.png"))
 
         attempts = page.request.get(f"{BASE_URL}/api/campaigns/{campaign_id}/webhook-attempts").json()["data"]
         assert attempts[0]["outcome"] == "blocked"
         assert "e2e-secret" not in str(attempts)
+        assert not credential_requests, credential_requests
+        denied = page.request.get(f"{BASE_URL}/api/resources/webhook-credentials?workspaceId=local&surface=campaign")
+        assert denied.status == 403
         assert not browser_errors, browser_errors
         browser.close()
 

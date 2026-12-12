@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   createWhatsAppVariant,
+  normalizeWhatsAppVariants,
   renderWhatsAppVariant,
   validateWhatsAppCampaign,
 } from "../lib/whatsapp-model.ts";
@@ -10,6 +11,14 @@ import {
 test("the default WhatsApp template variant is launch-ready", () => {
   const campaign = { config: { whatsappVariants: [createWhatsAppVariant()] } };
   assert.deepEqual(validateWhatsAppCampaign(campaign), []);
+});
+
+test("a new WhatsApp draft requires explicitly choosing a template", () => {
+  const campaign = { config: { subscriptionGroupId: "sg_whatsapp_updates" } };
+  const [variant] = normalizeWhatsAppVariants(campaign);
+  assert.equal(variant.templateId, "");
+  assert.equal(renderWhatsAppVariant(variant), "");
+  assert.match(validateWhatsAppCampaign(campaign).join(" "), /Select an approved template/);
 });
 
 test("template variables require either a value or a fallback", () => {

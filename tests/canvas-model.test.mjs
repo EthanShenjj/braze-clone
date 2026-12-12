@@ -12,7 +12,7 @@ test("unconnected action path cannot launch", () => {
   const graph = clone();
   graph.nodes.push({ id: "branch", label: "Country path", kind: "branch", x: 200, y: 300, config: { attribute: "country", value: "US" } });
   const issues = validateCanvasGraph(graph);
-  ok(issues.some(issue => issue.includes("two routes")));
+  ok(!issues.some(issue => issue.includes("two routes")));
   ok(issues.some(issue => issue.includes("Connect every step")));
 });
 

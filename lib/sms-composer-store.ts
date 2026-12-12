@@ -31,7 +31,7 @@ export function smsWorkspaceContext(workspaceId:string,query=''){
 export function smsRenderVariables(workspaceId:string,profile:Record<string,unknown>,ownerId=''){return smsWorkspaceVariables(workspaceId,profile,ownerId);}
 export function validateSmsWorkspaceSnapshot(snapshot:SmsSnapshot,workspaceId:string){
   const group=scopedSubscriptionGroups(workspaceId,{channel:'SMS',status:'Active'}).find(row=>row.id===snapshot.subscriptionGroupId);
-  const issues=[...smsCapabilityIssues(snapshot,group),...channelConfigurationIssues(smsSnapshotDraft(snapshot,workspaceId))];
+  const issues=[...smsCapabilityIssues(snapshot,group),...channelConfigurationIssues(smsSnapshotDraft(snapshot,workspaceId),messageShortLinkPlaceholder())];
   if(issues.length)throw new Error([...new Set(issues)].join(' '));
   return group!;
 }

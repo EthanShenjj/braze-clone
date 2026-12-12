@@ -1,7 +1,8 @@
+import {canvasPathValue} from './canvas-context-model.ts';
 import type {CanvasVariant} from './canvas-model.ts';
-import type {CanvasPath,CanvasStepTrigger} from './canvas-step-model.ts';
-import type {CanvasWizardConfig} from './canvas-wizard-model.ts';
-import {canvasPropertyGroupsMatch,canvasOptimizerComponents,canvasOptimizerIssues} from './canvas-builder-model.ts';
+import {canvasDurationMs,type CanvasPath,type CanvasStepTrigger} from './canvas-step-model.ts';
+import {canvasEntryTimeZone,type CanvasWizardConfig} from './canvas-wizard-model.ts';
+import {canvasPropertyGroupsMatch,canvasOptimizerComponents,canvasOptimizerIssues,canvasOptimizerGoals} from './canvas-builder-model.ts';
 import {compareAudienceValue} from './audience-rule-model.ts';
 import {canvasRecommendedEvents} from './canvas-action-model.ts';
 import {monthlyOccurrenceDate} from './content-calendar-model.ts';
@@ -10,11 +11,11 @@ import {monthlyOccurrenceDate} from './content-calendar-model.ts';
 export type CanvasRuntimeEvent={
  id?:string;kind:'custom'|'session'|'app_upgrade'|'purchase'|'message'|'conversion'|'landing_page'|'attribute'|'subscription'|'subscription_group'|'email_added'|'inbound'|'location'|'geofence'|'exception'|'back_in_stock'|'price_drop';
  at:string;workspaceId?:string;userId?:string;name?:string;properties?:Record<string,unknown>;
- appId?:string;campaignId?:string;canvasId?:string;stepId?:string;interaction?:string;alias?:string;buttonId?:string;pageId?:string;landingPageId?:string;
+ profileAtEvent?:Record<string,unknown>;appId?:string;campaignId?:string;canvasId?:string;stepId?:string;interaction?:string;alias?:string;buttonId?:string;pageId?:string;landingPageId?:string;
  attribute?:string;previousValue?:unknown;value?:unknown;subscriptionType?:string;subscriptionState?:string;subscriptionGroupId?:string;updateSource?:string;
  channel?:string;keywordCategory?:string;body?:string;flowId?:string;contact?:boolean;latitude?:number;longitude?:number;geofenceSetId?:string;geofenceTransition?:'enter'|'exit';
 };
-export type CanvasTriggerContext={workspaceId?:string;userId?:string;canvasId?:string;previousStepId?:string;previousStepIds?:string[];profile?:Record<string,unknown>};
+export type CanvasTriggerContext={workspaceId?:string;userId?:string;canvasId?:string;previousStepId?:string;previousStepIds?:string[];profile?:Record<string,unknown>;context?:Record<string,unknown>};
 
 function locationMatches(trigger:CanvasStepTrigger,event:CanvasRuntimeEvent):boolean{
  const latitude=event.latitude,longitude=event.longitude;
@@ -46,6 +47,7 @@ export function canvasTriggerMatches(trigger:CanvasStepTrigger,event:CanvasRunti
  const field=(key:keyof CanvasStepTrigger,actual:unknown)=>trigger[key]===undefined||trigger[key]===''||trigger[key]===actual;
  let matched=false;
  switch(trigger.type){
+  case 'Make a Purchase':matched=event.kind==='purchase';break;
   case 'Perform Custom Event':matched=event.kind==='custom'&&field('eventName',event.name);break;
   case 'Start Session':matched=event.kind==='session'&&(!trigger.specificApp||Boolean(trigger.appId)&&trigger.appId===event.appId);break;
   case 'Perform Conversion Event':matched=event.kind==='conversion'&&field('canvasId',event.canvasId)&&(!context.canvasId||event.canvasId===context.canvasId);break;
@@ -65,7 +67,7 @@ export function canvasTriggerMatches(trigger:CanvasStepTrigger,event:CanvasRunti
   case 'Change Custom Attribute Value':matched=event.kind==='attribute'&&field('attribute',event.attribute)&&JSON.stringify(event.previousValue)!==JSON.stringify(event.value)&&(trigger.attributeMode!=='specific'||compareAudienceValue(event.value,{operator:'equals',value:String(trigger.value??'')},typeof event.value==='number'?'number':typeof event.value==='boolean'?'boolean':'text'));break;
   case 'Update Subscription Status':matched=event.kind==='subscription'&&field('subscriptionType',event.subscriptionType)&&field('subscriptionState',event.subscriptionState);break;
   case 'Update Subscription Group Status':matched=event.kind==='subscription_group'&&field('subscriptionType',event.subscriptionType)&&field('subscriptionState',event.subscriptionState)&&field('subscriptionGroupId',event.subscriptionGroupId)&&field('updateSource',event.updateSource);break;
-  case 'Add an Email Address':matched=event.kind==='email_added'&&!event.previousValue&&typeof event.value==='string'&&event.value.includes('@');break;
+  case 'Add an Email Address':matched=event.kind==='email_added'&&event.previousValue!==event.value&&typeof event.value==='string'&&event.value.includes('@');break;
   case 'Send an SMS inbound message':case 'Send a WhatsApp inbound message':case 'Send a LINE inbound message':{
    const channel=trigger.type.includes('SMS')?'sms':trigger.type.includes('WhatsApp')?'whatsapp':'line';
    matched=event.kind==='inbound'&&event.channel?.toLowerCase()===channel&&field('subscriptionGroupId',event.subscriptionGroupId)&&(channel!=='sms'||field('keywordCategory',event.keywordCategory));
@@ -80,13 +82,22 @@ export function canvasTriggerMatches(trigger:CanvasStepTrigger,event:CanvasRunti
  }
  if(!matched)return false;
  if(!trigger.propertiesEnabled)return true;
- const groups=trigger.propertyFilters??[],properties=event.properties??{};
+ const groups=(trigger.propertyFilters??[]).map(group=>({...group,rules:group.rules.map(rule=>{
+  const reference=/^\{\{\s*(context|custom_attribute)\.\$\{([^}]+)\}([\w.]*)\s*\}\}$/.exec(rule.value);
+  const source=rule.params?.comparisonSource??reference?.[1];
+  if(source!=='context'&&source!=='custom_attribute')return rule;
+  const from=source==='context'?context.context:event.profileAtEvent??context.profile;
+  const path=reference?reference[2]+reference[3]:rule.value;
+  const value=canvasPathValue(from??{},path),actual=canvasPathValue(event.properties??{},rule.field);
+  const valid=value!==null&&['string','number','boolean'].includes(typeof value)&&typeof actual===typeof value;
+  return {...rule,value:valid?String(value):'',missingReference:!valid};
+ })})),properties=event.properties??{};
  if(!groups.some(group=>group.rules.length))return false;
  // Ordinary predicates retain the shared Canvas semantics. Relative predicates use this event's
  // timestamp explicitly, rather than the wall clock, so delayed replay remains deterministic.
- if(!groups.some(group=>group.rules.some(rule=>['less_than_ago','more_than_ago'].includes(rule.operator))))return canvasPropertyGroupsMatch(properties,groups);
  return groups.filter(group=>group.rules.length).every(group=>{
   const results=group.rules.map(rule=>{
+   if('missingReference' in rule&&rule.missingReference)return false;
    if(!['less_than_ago','more_than_ago'].includes(rule.operator))return canvasPropertyGroupsMatch(properties,[{...group,operator:'AND',rules:[rule]}]);
    const actual=Object.hasOwn(properties,rule.field)?properties[rule.field]:rule.field.split('.').reduce<unknown>((value,key)=>value&&typeof value==='object'&&!['__proto__','constructor','prototype'].includes(key)&&Object.hasOwn(value,key)?(value as Record<string,unknown>)[key]:undefined,properties);
    return compareAudienceValue(actual,rule,'date',Date.parse(event.at));
@@ -124,7 +135,7 @@ export function canvasNextEntryAt(entry:CanvasWizardConfig['entry'],after:string
  const cursor=Date.parse(after);
  if(entry.type!=='scheduled'||!Number.isFinite(cursor))return null;
  try{
-  const zone=entry.localTimeZone?timezone||'UTC':entry.timeZone?.startsWith('Company time')?'America/New_York':entry.timeZone||'UTC';
+  const zone=entry.localTimeZone?timezone||'UTC':canvasEntryTimeZone(entry.timeZone);
   const formatter=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   let end=Infinity;
   if(entry.endEnabled){const date=calendarDate(entry.endDate);if(date===null)return null;const instant=localEntryInstant(date,entry.endTime,formatter);if(instant===null)return null;end=instant;}
@@ -163,8 +174,8 @@ export function canvasAssignedVariant(canvasId:string,userId:string,variants:Can
 
 export type CanvasActionPathDecision={status:'waiting'|'nextPath';deadline:string;nextPath:CanvasPath|null;at:string|null;eventId?:string};
 /** First action wins immediately; ranked evaluation waits and uses the saved path order. */
-export function canvasActionPathDecision(config:Record<string,unknown>,enteredAt:string,now:string,events:CanvasRuntimeEvent[],context:CanvasTriggerContext={}):CanvasActionPathDecision{
- const start=Date.parse(enteredAt),current=Date.parse(now),duration=Number(config.evaluationValue??1)*({Seconds:1000,Minutes:60000,Hours:3600000,Days:dayMs,Weeks:7*dayMs}[String(config.evaluationUnit??'Days')]??NaN);
+export function canvasActionPathDecision(config:Record<string,unknown>,enteredAt:string,now:string,events:CanvasRuntimeEvent[],context:CanvasTriggerContext={},durationMs?:number):CanvasActionPathDecision{
+ const start=Date.parse(enteredAt),current=Date.parse(now),duration=durationMs??canvasDurationMs(config.evaluationValue??1,config.evaluationUnit??'Days');
  if(!Number.isFinite(start)||!Number.isFinite(current)||!Number.isFinite(duration)||duration<=0)throw new Error('Configure a valid Action Paths evaluation window.');
  const until=start+duration,deadline=new Date(until).toISOString(),waiting:CanvasActionPathDecision={status:'waiting',deadline,nextPath:null,at:null};
  const paths=Array.isArray(config.paths)?config.paths as CanvasPath[]:[],ordered=paths.filter(path=>path.id!=='everyone_else');
@@ -231,14 +242,14 @@ export function canvasWinningPathDecision(config:Record<string,unknown>,input:Ca
  return{status:completed?'assigned':'waiting',deadline,winnerPathId,decidedAt:completed?(validState?.decidedAt??new Date(current).toISOString()):null,reason,significance,scores,allocations:paths.map(path=>({pathId:path.id,weight:winnerPathId?(path.id===winnerPathId?100:0):Number(path.weight??0)}))};
 }
 
-export type CanvasOptimizerOutcome={selections:Record<string,string>;exposures:number;opens:number;clicks:number};
-export type CanvasOptimizerDecision={status:'exploring'|'optimized'|'unavailable';combinationId:string|null;selections:Record<string,string>;components:Record<string,string>;exposures:number;outcomes:number;rate:number|null;reason?:string};
+export type CanvasOptimizerOutcome={selections:Record<string,string>;exposures:number;opens:number;clicks:number;reads?:number};
+export type CanvasOptimizerDecision={status:'exploring'|'optimized'|'action_recommended'|'unavailable';combinationId:string|null;selections:Record<string,string>;components:Record<string,string>;exposures:number;outcomes:number;rate:number|null;reason?:string};
 
 /** Selects only authored content. Outcome counts must be scoped, deduplicated observations from the store.
- * The default 30-exposure threshold is a local exploration policy, not Braze's optimization algorithm.
+ * Learning windows follow the public documentation. Traffic allocation uses a local statistical policy.
  */
-export function canvasOptimizerDecision(config:Record<string,unknown>,canvasId:string,userId:string,outcomes:CanvasOptimizerOutcome[],options:{minExposures?:number}={}):CanvasOptimizerDecision{
- const components=canvasOptimizerComponents(config).map(component=>({...component,variants:component.variants.filter(variant=>variant.value.trim()).slice().sort((a,b)=>a.id.localeCompare(b.id,'en'))})).sort((a,b)=>a.id.localeCompare(b.id,'en'));
+export function canvasOptimizerDecision(config:Record<string,unknown>,canvasId:string,userId:string,outcomes:CanvasOptimizerOutcome[],options:{minExposures?:number;startedAt?:string;now?:string}={}):CanvasOptimizerDecision{
+ const components=canvasOptimizerComponents(config).map(component=>({...component,variants:component.variants.filter(variant=>variant.active!==false&&variant.value.trim()).slice().sort((a,b)=>a.id.localeCompare(b.id,'en'))})).sort((a,b)=>a.id.localeCompare(b.id,'en'));
  const issues=canvasOptimizerIssues(config),minimum=options.minExposures??30;
  if(new Set(components.map(component=>component.id)).size!==components.length||components.some(component=>!component.id||component.variants.some(variant=>!variant.id)||new Set(component.variants.map(variant=>variant.id)).size!==component.variants.length))issues.push('Use unique component and variant IDs.');
  if(!Number.isInteger(minimum)||minimum<1)issues.push('Choose a positive minimum number of exposures.');
@@ -248,9 +259,19 @@ export function canvasOptimizerDecision(config:Record<string,unknown>,canvasId:s
  for(const row of outcomes){
   if(!row.selections||Object.keys(row.selections).length!==components.length||!components.every(component=>Object.hasOwn(row.selections,component.id)&&component.variants.some(variant=>variant.id===row.selections[component.id]))||![row.exposures,row.opens,row.clicks].every(value=>Number.isSafeInteger(value)&&value>=0)||row.opens>row.exposures||row.clicks>row.exposures)continue;
   const id=key(row.selections),previous=observations.get(id);
-  observations.set(id,{selections:{...row.selections},exposures:(previous?.exposures??0)+row.exposures,opens:(previous?.opens??0)+row.opens,clicks:(previous?.clicks??0)+row.clicks});
+  observations.set(id,{selections:{...row.selections},exposures:(previous?.exposures??0)+row.exposures,opens:(previous?.opens??0)+row.opens,clicks:(previous?.clicks??0)+row.clicks,reads:(previous?.reads??0)+(row.reads??0)});
  }
- const metric=config.optimizationEvent==='opens'?'opens':'clicks',eligible=[...observations.entries()].filter(([,row])=>row.exposures>=minimum).sort(([a,one],[b,two])=>two[metric]/two.exposures-one[metric]/one.exposures||a.localeCompare(b,'en'));
- const best=eligible[0]?.[1],selections=Object.fromEntries(components.map(component=>[component.id,best?best.selections[component.id]:component.variants[Math.floor(stableFraction([canvasId,userId,component.id])*component.variants.length)].id])),selected=observations.get(key(selections));
- return{status:best?'optimized':'exploring',combinationId:key(selections),selections,components:Object.fromEntries(components.map(component=>[component.type,component.variants.find(variant=>variant.id===selections[component.id])!.value])),exposures:selected?.exposures??0,outcomes:selected?.[metric]??0,rate:selected?.exposures?selected[metric]/selected.exposures:null};
+ const metric=String(config.optimizationEvent??canvasOptimizerGoals(config)[0]) as 'opens'|'clicks'|'reads';
+ const outcomesFor=(row:CanvasOptimizerOutcome)=>row[metric]??0;
+ const scores=[...observations.entries()].filter(([,row])=>row.exposures>=minimum).map(([pathId,row])=>({
+  pathId,exposures:row.exposures,conversions:outcomesFor(row),conversionRate:outcomesFor(row)/row.exposures,
+ })).sort((a,b)=>b.conversionRate-a.conversionRate||a.pathId.localeCompare(b.pathId));
+ const elapsed=options.startedAt&&options.now?Math.max(0,Date.parse(options.now)-Date.parse(options.startedAt)):0;
+ const optimized=elapsed>=7*dayMs&&winningPathSignificance(scores)==='significant';
+ const best=optimized&&stableFraction([canvasId,userId,'optimizer-traffic'])<0.9?observations.get(scores[0].pathId):undefined;
+ const selections=Object.fromEntries(components.map(component=>[component.id,best?best.selections[component.id]:component.variants[Math.floor(stableFraction([canvasId,userId,component.id])*component.variants.length)].id]));
+ const selected=observations.get(key(selections));
+ return {status:optimized?'optimized':elapsed>=15*dayMs?'action_recommended':'exploring',combinationId:key(selections),selections,
+  components:Object.fromEntries(components.map(component=>[component.type,component.variants.find(variant=>variant.id===selections[component.id])!.value])),
+  exposures:selected?.exposures??0,outcomes:selected?outcomesFor(selected):0,rate:selected?.exposures?outcomesFor(selected)/selected.exposures:null};
 }

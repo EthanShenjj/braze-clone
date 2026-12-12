@@ -3,7 +3,7 @@
 import os
 from uuid import uuid4
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:3100")
@@ -46,6 +46,7 @@ def main() -> None:
         try:
             page.goto(f"{BASE_URL}/engagement/campaigns/{campaign_id}?step=compose", wait_until="networkidle")
             page.get_by_role("button", name="Edit message").click()
+            expect(page.frame_locator(".gjs-frame").get_by_text("Add your message here.", exact=True)).to_be_visible(timeout=15_000)
             page.get_by_role("button", name="Personalization", exact=True).click()
             panel = page.get_by_role("dialog", name="Add Personalization")
             panel.wait_for(timeout=15_000)

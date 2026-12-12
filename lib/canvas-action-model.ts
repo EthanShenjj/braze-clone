@@ -16,6 +16,11 @@ export function canvasTriggerIssues(trigger:CanvasStepTrigger){const issues:stri
  if(trigger.type.startsWith('Send a')&&trigger.type.endsWith('inbound message')||trigger.type==='Send an SMS inbound message'){required(trigger.subscriptionGroupId,'a subscription group');if(trigger.type.includes('SMS'))required(trigger.keywordCategory,'an SMS keyword category');if(trigger.bodyCondition==='text'&&!trigger.bodyValue?.trim())issues.push('Enter message body text.');if(trigger.bodyCondition==='flow')required(trigger.flowId,'a WhatsApp Flow');}
  if(trigger.type==='Trigger a Geofence'){required(trigger.geofenceSetId,'a geofence set');if(!trigger.geofenceEnter&&!trigger.geofenceExit)issues.push('Choose Enter, Exit, or both.');}
  if(trigger.type==='Enter a Location'){if(trigger.locationMode==='polygon'){try{const points=JSON.parse(trigger.polygon??'[]');if(!Array.isArray(points)||points.length<3||points.some(point=>!Array.isArray(point)||point.length!==2||!Number.isFinite(Number(point[0]))||!Number.isFinite(Number(point[1]))||Math.abs(Number(point[0]))>90||Math.abs(Number(point[1]))>180))issues.push('Choose a polygon with at least three valid coordinates.');}catch{issues.push('Choose a valid polygon.');}}else if(!Number.isFinite(Number(trigger.latitude??40.75))||Math.abs(Number(trigger.latitude??40.75))>90||!Number.isFinite(Number(trigger.longitude??-74))||Math.abs(Number(trigger.longitude??-74))>180||!Number.isFinite(Number(trigger.radius??5))||Number(trigger.radius??5)<=0)issues.push('Choose a valid location and positive radius.');}
- if(trigger.propertiesEnabled)for(const group of trigger.propertyFilters??[])for(const rule of group.rules)issues.push(...audienceRuleIssues(rule));
+ if(trigger.propertiesEnabled)for(const group of trigger.propertyFilters??[])for(const rule of group.rules){
+  if(rule.params?.comparisonSource==='context'||rule.params?.comparisonSource==='custom_attribute'){
+   if(!rule.field.trim()||!rule.value.trim())issues.push('Choose an event property and comparison path.');
+   if(!['equals','not_equals','contains','not_contains','greater_than','greater_or_equal','less_than','less_or_equal'].includes(rule.operator))issues.push('Choose a supported property comparison.');
+  }else issues.push(...audienceRuleIssues(rule));
+ }
  return issues;
 }

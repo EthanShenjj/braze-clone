@@ -9,7 +9,7 @@ export const taggedInteractions:TaggedInteraction[] = [
   {id:"clicked_iam_button_1",label:"clicked in-app message button 1",event:"clicked",channel:"iam",button:1},
   {id:"clicked_iam_button_2",label:"clicked in-app message button 2",event:"clicked",channel:"iam",button:2},
   {id:"clicked_sms_link",label:"clicked shortened sms link",event:"clicked",channel:"sms"},
-  {id:"clicked_kakaotalk_link",label:"clicked tracked KakaoTalk link",event:"clicked",channel:"kakaotalk"},
+  {id:"clicked_kakaotalk_link",label:"clicked tracked KakaoTalk link",event:"clicked",channel:"kakao"},
   {id:"clicked_line_link",label:"clicked tracked LINE link",event:"clicked",channel:"line"},
   {id:"clicked_whatsapp_link",label:"clicked tracked WhatsApp link",event:"clicked",channel:"whatsapp"},
   {id:"opened_push",label:"directly opened push notification",event:"opened",channel:"push"},

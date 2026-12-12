@@ -1,0 +1,157 @@
+{
+  "node": {
+    "passed": 932,
+    "failed": 0,
+    "skipped": 0
+  },
+  "reference_observations": {
+    "matched": 64,
+    "different": 0,
+    "fixed": 42,
+    "preserved_controls": 22
+  },
+  "python": {
+    "passed": 5,
+    "failed": 0
+  },
+  "production_build": "passed",
+  "http": [
+    {
+      "test": "audience-full-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "audience-system-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "campaign-channels-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "canvas-deep-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "canvas-fidelity-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "canvas-management-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "canvas-runtime-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "canvas-sms-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "email-preferences-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "email-preferences-runtime-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "frequency-capping-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "global-control-api.py",
+      "status": "timeout"
+    },
+    {
+      "test": "in-app-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "in-app-schedule-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "in-app-traditional-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "sms-restoration-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "subscription-safety-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "tag-system-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "whatsapp-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "whatsapp-media-api.py",
+      "status": "passed"
+    },
+    {
+      "test": "workspace-api.py",
+      "status": "passed"
+    }
+  ],
+  "browser": [
+    {
+      "test": "full-workspace-browser.py",
+      "status": "passed"
+    },
+    {
+      "test": "email-personalization-e2e.py",
+      "status": "passed"
+    },
+    {
+      "test": "email-mjml-e2e.py",
+      "status": "passed"
+    },
+    {
+      "test": "webhook_e2e.py",
+      "status": "passed"
+    },
+    {
+      "test": "sms_editor_e2e.py",
+      "status": "passed"
+    },
+    {
+      "test": "e2e_smoke.py",
+      "status": "passed"
+    },
+    {
+      "test": "workspace-interactions.py",
+      "status": "passed"
+    }
+  ],
+  "browser_coverage": {
+    "pages": 80,
+    "generic": 0,
+    "notFound": [],
+    "httpFailures": [],
+    "consolePages": [],
+    "overflow": [],
+    "channels": 13,
+    "channelFailures": []
+  },
+  "workspace_interactions": {
+    "passed": 7,
+    "failed": [],
+    "responsiveOverflows": []
+  },
+  "supplemental": [
+    {
+      "test": "global-control-api.py",
+      "status": "passed",
+      "seeded_profiles": 150,
+      "original_seeded_profiles": 1000
+    }
+  ]
+}

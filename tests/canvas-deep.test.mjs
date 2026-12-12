@@ -9,13 +9,13 @@ const rule=(field,value,operator='equals')=>({id:field,field,value,operator});
 const groups=rules=>[{id:'g',operator:'AND',rules}];
 test('source rate presets and custom dialog accept the full observed range',()=>{
  assert.deepEqual(canvasRatePresets,[10,25,50,100,250,500,1000,2500,5000,10000,25000,50000,100000,250000,500000,1000000]);
- assert.equal(canvasCustomRateValid(1000),true);assert.equal(canvasCustomRateValid(1000000),true);
- for(const value of [999,1000001,1000.5,NaN,Infinity])assert.equal(canvasCustomRateValid(value),false);
+ for(const value of [10,75,999,1000,1000000])assert.equal(canvasCustomRateValid(value),true);
+ for(const value of [9,1000001,1000.5,NaN,Infinity])assert.equal(canvasCustomRateValid(value),false);
  const wizard=structuredClone(defaultCanvasWizard);wizard.send.rateEnabled=true;wizard.send.ratePerMinute=1000000;
  assert.equal(canvasWizardIssues(wizard,{nodes:[],edges:[]}).some(row=>row.step==='sendSettings'),false);
 });
-test('optimizer has seven real component types, Liquid snippet, and nonempty variant validation',()=>{
- assert.deepEqual(canvasOptimizerComponentTypes,['Subject','Preheader','Sender Name','Body Header','Body Content','Primary CTA','Image']);
+test('optimizer lists the supported component types, Liquid snippet, and nonempty variant validation',()=>{
+ assert.deepEqual(canvasOptimizerComponentTypes,['Subject','Preheader','Sender Name','Body Header','Body Content','Primary CTA','Image','Title','Message','Hook','Body','CTA']);
  assert.equal(canvasComponentSnippet('Subject'),"{% message_component 'Subject' %}");
  const components=[{id:'s',type:'Subject',variants:[{id:'1',value:'Hello {{first_name}}'},{id:'2',value:'Welcome'}]},{id:'p',type:'Preheader',variants:[{id:'3',value:'One'},{id:'4',value:'Two'},{id:'5',value:'Three'}]}];
  assert.equal(canvasOptimizerCombinations([]),0);assert.equal(canvasOptimizerCombinations(components),6);

@@ -1,14 +1,32 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
+import OptimizerReportPanel from './optimizer-report-panel';
 import { Plus, Save } from "lucide-react";
+import type { Locale } from "@/lib/i18n";
+import { EngagementReportPanel } from "./engagement-report-panel";
 import { customEventSummary, filteredEvents, groupMessages, messageSummary, revenueSummary, type ProfileEvent, type ReportEvent } from "@/lib/reporting-model";
 import { Badge, Card, Empty, FormField, Modal, Notice, Tabs, WorkspacePage, downloadCsv, postAction, requestJson, styles, useRows, type WorkspaceRow } from "./workspace-kit";
 import { workspaceTitle } from "./workspace-pages";
 
 const channelFor: Record<string, string> = { "email-performance": "email", "push-performance": "push", "sms-mms-rcs-performance": "sms" };
-const metricsByPage: Record<string, string[]> = { "email-performance": ["delivered", "opened", "clicked", "failed", "openRate", "clickRate"], "push-performance": ["sent", "delivered", "opened", "failed", "openRate"], "sms-mms-rcs-performance": ["sent", "delivered", "clicked", "failed", "clickRate"], conversions: ["delivered", "conversions", "uniqueConversions", "conversionRate"], "engagement-reports": ["delivered", "opened", "clicked", "uniqueOpens", "uniqueClicks", "failed"] };
+const metricsByPage: Record<string, string[]> = { "email-performance": ["delivered", "opened", "clicked", "failed", "openRate", "clickRate"], "push-performance": ["sent", "delivered", "opened", "failed", "openRate"], "sms-mms-rcs-performance": ["sent", "delivered", "clicked", "failed", "clickRate"], conversions: ["delivered", "conversions", "uniqueConversions", "conversionRate"] };
 const label = (s: string) => s.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase());
-export default function AnalyticsWorkspace({ page, notify }: { page: string; notify: (s: string) => void }) {
+export default function AnalyticsWorkspace({ page, notify, workspaceId = "local", locale = "en" }: {
+  page: string; notify: (s: string) => void; workspaceId?: string; locale?: Locale;
+}) {
+  const [optimizer,setOptimizer]=useState(false);
+  if(page==='report-builder')return <div style={{minWidth:0}}>
+   <div style={{display:'flex',gap:12,padding:'12px 20px'}}>
+    <button aria-pressed={!optimizer} className={optimizer?'secondary':'primary'} onClick={()=>setOptimizer(false)}>Message reports</button>
+    <button aria-pressed={optimizer} className={optimizer?'primary':'secondary'} onClick={()=>setOptimizer(true)}>Canvas Step with Canvas Optimizer</button>
+   </div>
+   {optimizer?<OptimizerReportPanel key={workspaceId} workspaceId={workspaceId}/>:<AnalyticsWorkspaceContent page={page} notify={notify}/>}
+  </div>;
+  if (page === "engagement-reports") return <EngagementReportPanel key={workspaceId} workspaceId={workspaceId} locale={locale} notify={notify}/>;
+  return <AnalyticsWorkspaceContent page={page} notify={notify}/>;
+}
+
+function AnalyticsWorkspaceContent({ page, notify }: { page: string; notify: (s: string) => void }) {
   const [events, setEvents] = useState<ReportEvent[]>([]); const [custom, setCustom] = useState<ProfileEvent[]>([]); const [error, setError] = useState(""); const [loading, setLoading] = useState(true);
   const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10)); const [from, setFrom] = useState(() => new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10));
   const [channel, setChannel] = useState(channelFor[page] ?? "All"); const [campaign, setCampaign] = useState(""); const [dimension, setDimension] = useState<"channel" | "campaign" | "day">("campaign"); const [currency, setCurrency] = useState("USD"); const [eventName, setEventName] = useState("");

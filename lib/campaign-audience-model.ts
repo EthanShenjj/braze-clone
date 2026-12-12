@@ -1,6 +1,17 @@
 import type { MessageDraft } from './campaign-shared.ts';
 import {audienceFilterCatalog,otherAudienceFilters,type CampaignFilterChoice} from './campaign-filter-catalog.ts';
 
+export const includeUnsubscribedEmail = 'all-including-unsubscribed';
+export function campaignEmailSendMode(value: unknown) {
+ return value === 'opted-in' || value === includeUnsubscribedEmail ? value : 'subscribed';
+}
+export function campaignEmailSubscriptionStates(value: unknown): readonly string[] {
+ const mode = campaignEmailSendMode(value);
+ if (mode === 'opted-in') return ['opted_in'];
+ if (mode === includeUnsubscribedEmail) return ['subscribed', 'opted_in', 'unsubscribed'];
+ return ['subscribed', 'opted_in'];
+}
+
 export type AudienceResourceChoice={id:string;name:string};
 export type CampaignFormCapabilities={predictions?:Array<AudienceResourceChoice&{kind?:'event'|'churn'}>;brazeAI:{available:boolean;reason?:string};attributes:string[];events?:string[];eventProperties?:Record<string,string[]>;geofenceSets?:AudienceResourceChoice[];whatsappFlows?:AudienceResourceChoice[];smsGroups?:Array<AudienceResourceChoice&{keywordCategories?:AudienceResourceChoice[]}>;smsSubscriptionGroups?:AudienceResourceChoice[];smsKeywordCategories?:Array<AudienceResourceChoice&{subscriptionGroupId?:string}>;attributeTypes?:Record<string,'date'|'number'|'boolean'|'text'|'array'>;attributeValues?:Record<string,string[]>;segments?:AudienceResourceChoice[];extensions?:AudienceResourceChoice[];csvImports?:AudienceResourceChoice[];canvases?:Array<AudienceResourceChoice&{steps:Array<AudienceResourceChoice&{buttons?:AudienceResourceChoice[];pages?:AudienceResourceChoice[]}>;variants:AudienceResourceChoice[];buttons?:AudienceResourceChoice[];pages?:AudienceResourceChoice[]}>;cohorts?:Array<AudienceResourceChoice&{provider:string;status?:string;local?:boolean;mode?:string}>;surveys?:AudienceResourceChoice[];landingPages?:AudienceResourceChoice[];apps:Array<{id:string;name:string}>;subscriptionGroups:Array<{id:string;name:string;channel?:string}>;campaigns:Array<{id:string;name:string;channel:string;variants:Array<{id:string;name:string}>;buttons?:AudienceResourceChoice[];pages?:AudienceResourceChoice[]}>;featureFlags:Array<{id:string;name:string}>;linkAliases:Array<{name:string}>;tags?:Array<{id:string;name:string;path?:string}>};
 export function campaignAudienceFieldKind(field:string):'date'|'number'|'boolean'|'text'{
@@ -25,7 +36,7 @@ export function campaignAudienceFieldLabel(field:string,capabilities?:CampaignFo
 export type AudienceStatistics = {matching:number;reachable:number;total:number;globalControlExcluded:number;ltv?:number|null;ltvCurrency?:string|null;calculatedAt?:string;channelBreakdown?:Array<{channel:string;reachable:number;ltv?:number|null}>};
 export type AudienceCalculationStatus = 'Queued'|'Running'|'Completed'|'Failed'|'Cancelled';
 export type AudienceCalculation = {id:string;campaignId?:string;workspaceId:string;name:string;type:'Exact audience';status:AudienceCalculationStatus;requestedAt:string;startedAt?:string;finishedAt?:string;initiator:string;progress:number;estimatedSecondsLeft:number|null;error?:string;result?:AudienceStatistics;signature:string;transitions:Array<{status:AudienceCalculationStatus;at:string}>};
-const audienceKeys=['audienceSegments','audienceSegmentOperator','audienceGroups','audienceCountry','audienceExcludeCountry','subscribeEligibility','subscriptionGroupId','tags','workspaceId'] as const;
+const audienceKeys=['audienceSegments','audienceSegmentOperator','audienceGroupOperator','audienceGroups','audienceCountry','audienceExcludeCountry','subscribeEligibility','subscriptionGroupId','tags','workspaceId'] as const;
 /** Only audience criteria are persisted in calculation requests; message content and credentials stay out. */
 export function audienceCalculationSnapshot(draft:MessageDraft):MessageDraft {
  const config:Record<string,unknown>={};for(const key of audienceKeys)if(draft.config?.[key]!==undefined)config[key]=draft.config[key];
@@ -40,7 +51,7 @@ export function audienceCalculationSignature(draft:MessageDraft):string {
  const snapshot=audienceCalculationSnapshot(draft);delete snapshot.name;
  return JSON.stringify(stable(snapshot));
 }
-export const campaignChannelNames:Record<string,string>={email:'Email',push:'Push Notifications',iam:'In-App Messages',content:'Content Cards',banner:'Banners',sms:'SMS/MMS/RCS',webhook:'Webhook',whatsapp:'WhatsApp',line:'LINE',multichannel:'Multichannel',feature:'Feature Flags',operator:'AI Operator',api:'API'};
+export const campaignChannelNames:Record<string,string>={email:'Email',push:'Push Notifications',iam:'In-App Messages',content:'Content Cards',banner:'Banners',sms:'SMS/MMS/RCS',webhook:'Webhook',whatsapp:'WhatsApp',line:'LINE',kakao:'KakaoTalk',multichannel:'Multichannel',feature:'Feature Flags',operator:'AI Operator',api:'API'};
 export type DeliveryTimePreview={calculatedAt:string;channel:string;timezone:'UTC';matching:number;reachable:number;withOptimalTime:number;usingFallback:number;fallbackTime:string;fallbackSource:'activity'|'profile'|'default'|'custom';bins:Array<{at:string;users:number}>;requirements:string[]};
 export function intelligentTimingRequirements(draft:MessageDraft,at=new Date()):string[]{
  const delivery=(draft.config?.delivery??{}) as Record<string,unknown>,issues:string[]=[];

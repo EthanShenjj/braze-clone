@@ -101,7 +101,8 @@ assert other_journey["id"] in [row["id"] for row in api("/api/canvases" + scoped
 assert other_journey["id"] not in [row["id"] for row in api("/api/canvases")["data"]]
 api("/api/canvases/" + other_journey["id"] + "?workspaceId=local", status=404)
 api("/api/tags" + scoped_query, "POST", {"name": prefix + "_invalid_parent", "parentId": root["id"]}, 400)
-member = api("/api/users?limit=1")["data"][0]["id"]
+member = prefix + "_member"
+api("/api/users", "POST", {"workspaceId": scope, "rows": [{"id": member, "email": member + "@example.test"}]})
 source_id = "cmp_" + prefix + "_interaction"
 api("/api/campaigns", "POST", {"id": source_id, "name": prefix + "_interaction", "channel": "email", "config": {"workspaceId": scope, "tags": [scoped_tag["name"]]}}, 201)
 rule = {"id": "clicked", "field": "receipt_tag_count:engaged:" + scoped_tag["id"], "operator": "greater_than", "value": "0", "tagInteraction": "clicked_email"}

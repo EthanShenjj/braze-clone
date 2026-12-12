@@ -80,11 +80,15 @@ with sync_playwright() as p:
     run('ui-template-campaign',template)
     def csv_import():
         goto('/import-users')
-        page.get_by_label('CSV content',exact=True).fill('external_id,email,first_name,country\nui_'+tag+',ui-'+tag+'@example.test,"Ada, UI",SG')
-        page.get_by_role('button',name='Validate & preview',exact=True).click()
-        page.get_by_text('1 valid rows',exact=True).wait_for()
-        page.get_by_role('button',name='Import 1 users',exact=True).click()
-        page.get_by_text('Import completed.',exact=False).wait_for()
+        page.get_by_role('button',name='Import',exact=True).click()
+        page.get_by_role('menuitem',name='User attributes').click()
+        dialog=page.get_by_role('dialog')
+        filename='users-'+tag+'.csv'
+        csv='external_id,email,first_name,country\nui_'+tag+',ui-'+tag+'@example.test,"Ada, UI",SG'
+        dialog.locator('input[type=file]').set_input_files({'name':filename,'mimeType':'text/csv','buffer':csv.encode()})
+        dialog.get_by_role('heading',name='Review import').wait_for()
+        dialog.get_by_role('button',name='Import',exact=True).click()
+        page.get_by_role('row').filter(has_text=filename).get_by_text('Completed',exact=True).wait_for()
         result=page.request.get(BASE+'/api/users?q=ui_'+tag+'&limit=1000').json()
         assert next(u for u in result['data'] if u['id']=='ui_'+tag)['firstName']=='Ada, UI'
     run('ui-csv-import',csv_import)

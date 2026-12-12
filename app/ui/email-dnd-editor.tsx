@@ -1265,6 +1265,7 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
     }
   };
 
+  const testUsesPhone = draft.channel === "sms" || draft.channel === "kakao";
   const webhook = result?.webhook as { delivered?: boolean; attempts?: Array<{ statusCode?: number | null; outcome?: string; responseBody?: string; error?: string; durationMs?: number }>; url?: string; method?: string } | undefined;
   const attempt = webhook?.attempts?.at(-1);
 
@@ -1300,7 +1301,7 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
               <option value="custom">Custom user</option>
             </select>
           </label>
-          {mode === "existing" && <label className={styles.testField}>{isEmail ? "Email or external user ID" : draft.channel === "sms" ? "Test phone number (E.164)" : "External user ID"}
+          {mode === "existing" && <label className={styles.testField}>{isEmail ? "Email or external user ID" : testUsesPhone ? "Test phone number (E.164)" : "External user ID"}
             <input value={recipient} onChange={event => { setRecipient(event.target.value); setPreviewLookup(""); }} />
           </label>}
           {isEmail && mode === "existing" && <button type="button" className={styles.sendButton} style={{ alignSelf: "end" }} disabled={!recipient.trim() || previewBusy} onClick={() => void loadExisting()}>{previewBusy ? "Loading…" : "Load preview user"}</button>}
@@ -1308,8 +1309,8 @@ export function TestModal({ locale, draft, variantIndex = 0, initialRecipient, i
           {mode === "random" && isEmail && <label className={styles.testField}>Test email address
             <input type="email" value={recipient} onChange={event => setRecipient(event.target.value)} placeholder="tester@example.com"/>
           </label>}
-          {mode === "random" && draft.channel === "sms" && <label className={styles.testField}>Test phone number (E.164)<input type="tel" value={recipient} onChange={event => setRecipient(event.target.value)}/></label>}
-          {mode === "custom" && (isEmail || isWhatsapp || draft.channel === "sms") && <label className={styles.testField}>Test recipient
+          {mode === "random" && testUsesPhone && <label className={styles.testField}>Test phone number (E.164)<input type="tel" value={recipient} onChange={event => setRecipient(event.target.value)}/></label>}
+          {mode === "custom" && (isEmail || isWhatsapp || testUsesPhone) && <label className={styles.testField}>Test recipient
             <input value={recipient} onChange={event => setRecipient(event.target.value)}/>
           </label>}
           {mode === "custom" && <label className={styles.testField}>Custom user attributes

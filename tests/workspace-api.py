@@ -142,7 +142,7 @@ ok(code==200 and result['run']['delivered']==1,'first targeted push is delivered
 code,result=launch('push','second')
 ok(code==200 and result['run']['delivered']==0 and result['run']['frequencyCapped']==1,'matching channel frequency cap is enforced')
 code,result=launch('content','other')
-ok(code==200 and result['run']['delivered']==1,'push frequency cap does not suppress another channel')
+ok(code==200 and result['run']['available']==1 and result['run']['frequencyCapped']==0,'push frequency cap does not suppress SDK Content Cards')
 code,caprows=request('/api/resources/frequency-capping-rules')
 for r in caprows['data']: request('/api/resources/frequency-capping-rules','PATCH',{'id':r['id'],'data':{**r['data'],'enabled':False}})
 
@@ -171,7 +171,13 @@ code,result=request('/api/campaigns/'+multi_id+'/launch','POST',{})
 ok(code==200 and result['run'].get('alreadyLaunched'),'relaunching active multichannel campaign is idempotent')
 
 line_id='cmp_line_'+tag
-request('/api/campaigns','POST',{'id':line_id,'name':'QA LINE image','channel':'line','schedule':'One time','audience':segment['name'],'config':{'controlGroup':0,'channelValues':{'lineMessages':[{'type':'Image','imageUrl':'https://example.com/image.png','altText':'Image'}]}}})
+line_user='qa_cap_'+tag
+action('profiles',action='apply',rows=[{'external_id':line_user,'native_line_id':'U'+'a'*32}])
+code, group=request('/api/subscription-groups','POST',{'name':'LINE fixture '+tag,'channel':'LINE'})
+ok(code==201,'LINE fixture creates an active subscription group')
+code, _=request('/api/subscription-groups/'+group['id']+'/members','PATCH',{'userId':line_user,'state':'subscribed'})
+ok(code==200,'LINE fixture opts in the sample profile')
+request('/api/campaigns','POST',{'id':line_id,'name':'QA LINE image','channel':'line','schedule':'One time','audience':segment['name'],'config':{'controlGroup':0,'subscriptionGroupId':group['id'],'channelValues':{'lineMessages':[{'type':'Image','imageUrl':'https://example.com/image.png','altText':'Image'}]}}})
 code,result=request('/api/campaigns/'+line_id+'/launch','POST',{})
 ok(code==200 and result['run']['delivered']==1,'LINE image-only campaign compiles and executes')
 

@@ -1,4 +1,4 @@
-import { applyProfileRows, getUser, listResources, trackProfileEvent, userFeatureFlags, workspaceTransaction,sdkCampaignMessages,sdkWorkspaceBanners,sdkMessageReceipt,submitSdkSurvey } from "@/lib/braze-store";
+import { applyProfileRows, getUser, listResources, registerSdkPushTestDevice, trackProfileEvent, userFeatureFlags, workspaceTransaction,sdkCampaignMessages,sdkWorkspaceBanners,sdkMessageReceipt,submitSdkSurvey } from "@/lib/braze-store";
 import { authorizeSdk } from "@/lib/integration-auth";
 import { evaluateFlag, objectValue } from "@/lib/workspace-modules";
 export const runtime = "nodejs";
@@ -15,9 +15,13 @@ export async function POST(request: Request) {
     if (input.message_id && input.survey_choice_ids !== undefined) return Response.json(submitSdkSurvey(id, String(input.message_id), input.survey_choice_ids));
     if(input.message_id&&input.receipt)return Response.json(sdkMessageReceipt(id,String(input.message_id),String(input.receipt)));
     const result = workspaceTransaction(() => {
-      const profile = applyProfileRows([{ ...objectValue(input.attributes), external_id: id }]);
-      if (input.session === true) trackProfileEvent({ userId: id, name: "session_start", source: "session", createdAt: input.time, properties: { appId: app.id } });
-      if (input.event) trackProfileEvent({ userId: id, name: String(input.event), source: input.source ?? "custom", createdAt: input.time, properties: { ...objectValue(input.properties), appId: app.id } });
+      const profile = applyProfileRows([{ ...objectValue(input.attributes), external_id: id }], String(app.data.workspaceId ?? "local"));
+      if (input.push_device !== undefined) registerSdkPushTestDevice(app,id,objectValue(input.push_device));
+      const properties = objectValue(input.properties);
+      const version = input.app_version ?? input.appVersion ?? properties.app_version ?? properties.appVersion;
+      const appVersion = typeof version === "string" && version.trim() ? { appVersion: version.trim() } : {};
+      if (input.session === true) trackProfileEvent({ userId: id, name: "session_start", source: "session", createdAt: input.time, properties: { appId: app.id, ...appVersion } });
+      if (input.event) trackProfileEvent({ userId: id, name: String(input.event), source: input.source ?? "custom", createdAt: input.time, properties: { ...properties, ...appVersion, appId: app.id } });
       return profile;
     });
     return Response.json({ message: "success", ...result });

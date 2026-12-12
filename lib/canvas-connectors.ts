@@ -1,5 +1,6 @@
 import type {CanvasOptimizerComponent} from './canvas-builder-model.ts';
 import {canvasOptimizerComponentTypes} from './canvas-builder-model.ts';
+import {renderBrazeLiquid} from './email-liquid.ts';
 
 export type CanvasConnectorKind='agent'|'audience_sync'|'optimizer'|'destination';
 export type CanvasConnectorErrorCode='configuration_required'|'invalid_configuration'|'invalid_input'|'timeout'|'provider_rejected'|'provider_unavailable'|'invalid_response';
@@ -71,6 +72,30 @@ function validTime(value:unknown):boolean{
  const calendar=Date.parse(value.slice(0,10)+'T00:00:00Z');return Number.isFinite(calendar)&&new Date(calendar).toISOString().slice(0,10)===value.slice(0,10);
 }
 function agentOutputValid(value:unknown,type:string):boolean{return type==='String'?typeof value==='string':type==='Number'?typeof value==='number'&&Number.isFinite(value):type==='Boolean'?typeof value==='boolean':type==='Array'?Array.isArray(value):type==='Object'?object(value):type==='Time'?validTime(value):false;}
+const hasLiquid=(value:unknown):value is string=>typeof value==='string'&&(value.includes('{{')||value.includes('{%'));
+export function validateCanvasAgentFallback(value:unknown,type:string,allowTemplate=false) {
+ if(value===undefined||value===null)return;
+ if(!agentOutputValid(value,type)&&!(allowTemplate&&outputTypes.includes(type)&&hasLiquid(value)))throw new Error(`The agent fallback must match the step's ${type} output type.`);
+ boundedJson(value,'agent','invalid_input');
+}
+export function renderCanvasAgentFallback(value:unknown,type:string,profile:Record<string,unknown>,context:Record<string,unknown>,entryProperties:Record<string,unknown>={}){
+ validateCanvasAgentFallback(value,type,true);
+ const variables={canvas_context:context,canvas_entry_properties:entryProperties,context:{...entryProperties,...context}};
+ const render=(input:unknown):unknown=>{
+  if(hasLiquid(input))return renderBrazeLiquid(input,profile,variables);
+  if(Array.isArray(input))return input.map(render);
+  if(object(input))return Object.fromEntries(Object.entries(input).map(([key,member])=>[key,render(member)]));
+  return input;
+ };
+ let output=render(value);
+ if(hasLiquid(value)&&typeof output==="string"&&type!=="String"&&type!=="Time"){
+  try { output=JSON.parse(output); }
+  catch { throw new Error(`The agent fallback must render a ${type} value.`); }
+ }
+ validateCanvasAgentFallback(output,type);
+ if(output===null||output===undefined)throw new Error(`The agent fallback must render a ${type} value.`);
+ return output;
+}
 function identifier(value:unknown):value is string{return typeof value==='string'&&Boolean(value.trim())&&value.length<=512&&!/[\u0000-\u001f\u007f]/.test(value);}
 function optimizerComponentsValid(value:unknown,mode:'input'|'generated',generating=false):value is CanvasOptimizerComponent[]{
  if(!Array.isArray(value)||value.length<1||value.length>7)return false;
@@ -98,7 +123,7 @@ function requestPayload(input:CanvasConnectorInput):Record<string,unknown>{
  if(input.kind==='agent'&&(typeof config.agentId!=='string'||!config.agentId.trim()||typeof config.outputVariable!=='string'||!/^\w+$/.test(config.outputVariable)||!outputTypes.includes(String(config.outputType))))throw new CanvasConnectorError(input.kind,'invalid_input','Configure the agent, output context variable and String, Number, Boolean, Array, Object or Time output type.');
  if(input.kind==='audience_sync'&&(typeof config.partner!=='string'||!config.partner.trim()||config.operation!==undefined&&!['add','remove'].includes(String(config.operation))))throw new CanvasConnectorError(input.kind,'invalid_input','Choose an Audience Sync partner and a supported add or remove operation.');
  if(input.kind==='destination'&&(!['agent','canvas'].includes(String(config.destinationType))||typeof config.destinationId!=='string'||!config.destinationId.trim()))throw new CanvasConnectorError(input.kind,'invalid_input','Choose a destination type and destination ID.');
- if(input.kind==='optimizer'&&(!['email','push','sms'].includes(String(config.channel))||config.optimizationEvent!==undefined&&!['opens','clicks'].includes(String(config.optimizationEvent))||config.operation!==undefined&&!['select','generate'].includes(String(config.operation))||!optimizerComponentsValid(config.optimizerComponents,'input',config.operation==='generate')))throw new CanvasConnectorError(input.kind,'invalid_input','Choose a supported optimizer channel, operation, event and valid content components.');
+ if(input.kind==='optimizer'&&(!['email','push','sms'].includes(String(config.channel))||config.optimizationEvent!==undefined&&!['opens','clicks','reads'].includes(String(config.optimizationEvent))||config.operation!==undefined&&!['select','generate'].includes(String(config.operation))||!optimizerComponentsValid(config.optimizerComponents,'input',config.operation==='generate')))throw new CanvasConnectorError(input.kind,'invalid_input','Choose a supported optimizer channel, operation, event and valid content components.');
  const ref=input.kind==='agent'?{agentId:config.agentId}:input.kind==='destination'?{destinationType:config.destinationType,destinationId:config.destinationId}:input.kind==='audience_sync'?{partner:config.partner,accountId:config.accountId,audienceId:config.audienceId}:{componentIds:Array.isArray(config.optimizerComponents)?config.optimizerComponents.map(component=>object(component)?component.id:undefined):[]};
  return{version:1,kind:input.kind,jobId:input.jobId,scope,ref,config,profile:input.profile,context:input.context,...(input.entryProperties!==undefined?{entryProperties:input.entryProperties}:{}),test:input.test===true};
 }

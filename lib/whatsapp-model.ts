@@ -17,6 +17,7 @@ export type WhatsAppVariant = {
   mode: WhatsAppMessageMode;
   businessAccount: string;
   subscriptionGroup: string;
+  subscriptionGroupId?: string;
   templateId: string;
   language: string;
   headerType: WhatsAppHeaderType;
@@ -146,8 +147,12 @@ export const whatsappTemplates: WhatsAppTemplate[] = [
 
 export type WhatsAppCampaignLike = { body?: string; config?: Record<string, unknown> };
 
+export function findWhatsAppTemplate(id: string, extras?: WhatsAppTemplate[]) {
+  return extras?.find(template => template.id === id) ?? whatsappTemplates.find(template => template.id === id);
+}
+
 export function getWhatsAppTemplate(id: string, extras?: WhatsAppTemplate[]) {
-  return extras?.find(template => template.id === id) ?? whatsappTemplates.find(template => template.id === id) ?? whatsappTemplates[0];
+  return findWhatsAppTemplate(id, extras) ?? whatsappTemplates[0];
 }
 
 // Custom templates submitted from the editor live in campaign config with a
@@ -203,6 +208,7 @@ export function normalizeWhatsAppVariants(campaign: WhatsAppCampaignLike): Whats
     for (const key of Object.keys(base) as Array<keyof WhatsAppVariant>) {
       if (typeof base[key] === "string" && typeof item[key] === "string") (next as unknown as Record<string, unknown>)[key] = item[key];
     }
+    if (typeof item.subscriptionGroupId === "string") next.subscriptionGroupId = item.subscriptionGroupId;
     next.conversationWindowOpen = item.conversationWindowOpen === true;
     next.messageTypeChosen = item.messageTypeChosen === true || (item.messageTypeChosen === undefined && typeof item.mode === "string");
     next.clickTracking = item.clickTracking !== false;
@@ -220,6 +226,12 @@ export function normalizeWhatsAppVariants(campaign: WhatsAppCampaignLike): Whats
   });
   const legacy = (campaign.config?.channelValues ?? {}) as Record<string, unknown>;
   const base = createWhatsAppVariant();
+  if (!legacy.template && !campaign.body?.trim()) {
+    return [{
+      ...base, subscriptionGroup: "", templateId: "", language: "", headerType: "none",
+      headerUrl: "", variables: [], buttonUrl: "", responseBody: "",
+    }];
+  }
   const legacyTemplate = String(legacy.template ?? "").toLowerCase().includes("order") ? whatsappTemplates[2] : whatsappTemplates[0];
   return [{
     ...base,
@@ -232,13 +244,17 @@ export function normalizeWhatsAppVariants(campaign: WhatsAppCampaignLike): Whats
   }];
 }
 
+export function whatsAppSubscriptionGroupId(variant: WhatsAppVariant, config?: Record<string, unknown>) {
+  return variant.subscriptionGroupId ?? (typeof config?.subscriptionGroupId === "string" ? config.subscriptionGroupId : "");
+}
+
 export function renderWhatsAppVariant(variant: WhatsAppVariant, extras?: WhatsAppTemplate[]) {
   if (variant.mode === "response") return variant.responseBody;
-  const template = getWhatsAppTemplate(variant.templateId, extras);
-  return template.body.replace(/\{\{(\d+)\}\}/g, (_match, key: string) => {
+  const template = findWhatsAppTemplate(variant.templateId, extras);
+  return template?.body.replace(/\{\{(\d+)\}\}/g, (_match, key: string) => {
     const variable = variant.variables.find(item => item.key === key);
     return variable?.value.trim() || variable?.fallback.trim() || `{{${key}}}`;
-  });
+  }) ?? "";
 }
 
 function isMediaUrl(value: string) {
@@ -258,7 +274,7 @@ export function validateWhatsAppCampaign(campaign: WhatsAppCampaignLike): string
     if (!variant.businessAccount.trim()) issues.push(`${prefix} Select a WhatsApp Business Account.`);
     if (!variant.subscriptionGroup) issues.push(`${prefix} Select a WhatsApp subscription group.`);
     if (variant.mode === "template") {
-      const template = [...whatsappTemplates, ...customWhatsAppTemplates(campaign)].find(item => item.id === variant.templateId);
+      const template = findWhatsAppTemplate(variant.templateId, customWhatsAppTemplates(campaign));
       if (!template) { issues.push(`${prefix} Select an approved template.`); continue; }
       if (variant.language !== template.language) issues.push(`${prefix} Template language does not match the selected template.`);
       if (template.status !== "Approved") issues.push(`${prefix} The selected template is not approved.`);
@@ -325,7 +341,7 @@ export function validateWhatsAppTemplate(template: WhatsAppTemplate) {
 
 export function prepareWhatsAppMessage(variant: WhatsAppVariant, extras: WhatsAppTemplate[] = [], profile: Record<string, unknown> = {}) {
   const render = (source: string) => renderBrazeLiquid(source, profile);
-  const template = [...whatsappTemplates, ...extras].find(item => item.id === variant.templateId);
+  const template = findWhatsAppTemplate(variant.templateId, extras);
   const resolved = { ...variant, variables: variant.variables.map(variable => ({ ...variable, value: render(variable.value).trim() || render(variable.fallback).trim() })) };
   if (variant.mode === "template" && !template) throw new Error("Select an approved template.");
   if (variant.mode === "template" && template?.variables.some(required => !resolved.variables.find(variable => variable.key === required.key)?.value)) throw new Error("A required template variable is empty for this recipient.");
@@ -341,6 +357,7 @@ export function prepareWhatsAppMessage(variant: WhatsAppVariant, extras: WhatsAp
   const mediaUrl = variant.mode === "template" ? variant.headerType === "image" ? render(variant.headerUrl) : undefined : variant.responseLayout === "media" || variant.responseLayout === "quick_reply" && variant.responseHeaderType === "media" ? render(variant.responseMediaUrl) : undefined;
   if (mediaUrl !== undefined && !isMediaUrl(mediaUrl)) throw new Error("The rendered media URL must use HTTPS.");
   return { message, urlPreview:variant.urlPreview===true,clickTracking:variant.clickTracking,mode: variant.mode, layout: variant.mode === "template" ? "template" : variant.responseLayout, templateId: variant.mode === "template" ? variant.templateId : undefined, language: variant.language,
+    ...(variant.mode === "template" ? { templateVariables: Object.fromEntries(resolved.variables.map(variable => [variable.key, variable.value])) } : {}),
     headerText: variant.mode === "template" ? template?.headerType === "text" ? render(template.headerText ?? "") : undefined : ["list", "cta", "flow"].includes(variant.responseLayout) || variant.responseLayout === "quick_reply" && variant.responseHeaderType === "text" ? render(variant.responseHeaderText) : undefined,
     mediaUrl,
     mediaType: variant.mode === "template" ? "image" : variant.responseMediaType,
@@ -350,6 +367,7 @@ export function prepareWhatsAppMessage(variant: WhatsAppVariant, extras: WhatsAp
     listButton: variant.responseLayout === "list" ? render(variant.responseButtonText) : undefined,
     flow:variant.mode==="response"&&variant.responseLayout==="flow"?{id:variant.flowId,token:variant.flowToken,cta:render(variant.flowCta??"Open"),screen:variant.flowScreen}:undefined,
     product:variant.mode==="response"&&variant.responseLayout==="product"?{catalogId:variant.catalogId,layout:variant.productLayout,ids:variant.productIds??[]}:undefined,
+    ...(variant.mode === "response" && variant.responseLayout === "carousel" ? { carouselMediaType: variant.carouselMediaType } : {}),
     carouselCards: variant.mode === "response" && variant.responseLayout === "carousel" ? variant.carouselCards.map(card => {
       const mediaUrl = render(card.mediaUrl);
       const buttons = card.buttons.map(button => ({ label: render(button.label), url: variant.carouselButtonType === "website" ? render(button.url) : undefined }));
@@ -361,7 +379,7 @@ export function prepareWhatsAppMessage(variant: WhatsAppVariant, extras: WhatsAp
 
 /** Setup state is independent of provider credentials and delivery eligibility. */
 export function whatsAppComposeStage(campaign: WhatsAppCampaignLike, variant = normalizeWhatsAppVariants(campaign)[0]): "subscription" | "type" | "layout" | "editor" {
-  if (!campaign.config?.subscriptionGroupId) return "subscription";
+  if (!whatsAppSubscriptionGroupId(variant, campaign.config)) return "subscription";
   if (campaign.config?.whatsappSetupStage === "type" || variant.messageTypeChosen === false) return "type";
   if (variant.mode === "response" && !variant.responseLayoutChosen) return "layout";
   return "editor";
@@ -379,10 +397,18 @@ export function whatsAppResponseEligibility(mode: WhatsAppMessageMode, inboundAt
 }
 
 /** Read persisted profile activity only, never preview/test overrides or legacy flags. */
-export function latestWhatsAppInbound(attributes: Record<string, unknown> = {}, events: Array<{ name: string; data: Record<string, unknown> }> = [], now: string | number = Date.now()) {
+export function latestWhatsAppInbound(attributes: Record<string, unknown> = {}, events: Array<{ name: string; data: Record<string, unknown> }> = [], now: string | number = Date.now(), groupId?: string) {
   const clock = typeof now === "number" ? now : Date.parse(now);
-  const candidates = [attributes.whatsapp_last_inbound_at, attributes.last_whatsapp_inbound_at,
-    ...events.filter(event => ["inbound_whatsapp", "Send Inbound WhatsApp Message"].includes(event.name)).map(event => event.data.createdAt)];
+  const messages = events.filter(event => ["inbound_whatsapp", "Send Inbound WhatsApp Message"].includes(event.name)).map(event => {
+    const properties = event.data.properties as Record<string, unknown> | undefined;
+    return { at: event.data.createdAt, groupId: event.data.subscriptionGroupId ?? properties?.subscriptionGroupId };
+  });
+  const profileGroup = attributes.whatsapp_last_inbound_subscription_group_id;
+  const scoped = Boolean(groupId && (profileGroup || messages.some(message => message.groupId)));
+  const candidates = [
+    ...(!scoped || profileGroup === groupId ? [attributes.whatsapp_last_inbound_at, attributes.last_whatsapp_inbound_at] : []),
+    ...messages.filter(message => !scoped || message.groupId === groupId).map(message => message.at),
+  ];
   return candidates.filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) <= clock)
     .sort((a,b) => Date.parse(b)-Date.parse(a))[0];
 }

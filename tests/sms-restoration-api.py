@@ -49,11 +49,13 @@ api('/api/sms/review','POST',{'message':'Hi'},503)
 canvas=api('/api/canvases','POST',{'name':'SMS runtime QA','workspaceId':scope},201)
 api('/api/subscription-groups/'+group['id']+'/members','PATCH',{'workspaceId':scope,'userId':user,'state':'subscribed'})
 graph={'nodes':[{'id':'entry','label':'Audience entry','kind':'entry','x':100,'y':100},{'id':'sms','label':'SMS Message','kind':'message','x':400,'y':100,'config':{'channel':'sms','message':'Hi {{${first_name}}}','subscriptionGroupId':group['id'],'channelValues':{'appendStop':False}}}],'edges':[['entry','sms']]}
-saved=api('/api/canvases/'+canvas['id'])
-saved=api('/api/canvases/'+canvas['id']+'/graph','PUT',{'graph':graph,'updatedAt':saved['updatedAt']})
-wizard=api('/api/canvases/'+canvas['id'])['canvas']['wizard'];wizard['entry']['timing']='immediate';wizard['entry']['frequency']='Once';wizard['audience']['filters']=[{'id':'ids','field':'id','operator':'is_any_of','value':json.dumps([user])}]
-api('/api/canvases/'+canvas['id'],'PATCH',{'wizard':wizard,'updatedAt':saved['updatedAt']})
-run=api('/api/canvases/'+canvas['id']+'/launch','POST',{},201)
+canvas_url='/api/canvases/'+canvas['id']
+query='?workspaceId='+scope
+saved=api(canvas_url+query)
+saved=api(canvas_url+'/graph'+query,'PUT',{'graph':graph,'updatedAt':saved['updatedAt']})
+wizard=api(canvas_url+query)['canvas']['wizard'];wizard['entry']['timing']='immediate';wizard['entry']['frequency']='Once';wizard['audience']['filters']=[{'id':'ids','field':'id','operator':'is_any_of','value':json.dumps([user])}]
+api(canvas_url+query,'PATCH',{'wizard':wizard,'updatedAt':saved['updatedAt']})
+run=api(canvas_url+'/launch'+query,'POST',{},201)
 assert run['messages']==1,run
 history=api('/api/audience/users/'+user+'?workspaceId='+scope)['messages']
 event=next(row for row in history if row['campaign_id']==canvas['id'])

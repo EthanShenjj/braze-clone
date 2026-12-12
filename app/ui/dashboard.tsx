@@ -1,5 +1,7 @@
 "use client";
 
+import WebhookCredentialsWorkspace from "./webhook-credentials-workspace";
+import { DataPlatformPanel } from "./data-platform-panel";
 import TagPicker from "./tag-picker";
 import FidelityCampaignList from "./campaign-list";
 import CampaignAnalytics from "./campaign-analytics";
@@ -42,6 +44,7 @@ import CanvasWorkspace from "./canvas-workspace";
 import LiveUserSearch from "./live-user-search";
 import AudienceUserSearch from "./audience-user-search";
 import CatalogWorkspace from "./catalog-workspace";
+import SegmentExtensions from "./segment-extensions";
 import GlobalControlGroup from "./global-control-group";
 import FullSegmentsWorkspace from "./segments-workspace";
 import AudienceSubscriptionWorkspace from "./audience-subscription-workspace";
@@ -50,7 +53,7 @@ import AudienceSegmentInsights from "./audience-segment-insights";
 import FullLocationsWorkspace from "./audience-locations-workspace";
 import AudienceImportUsers from "./audience-import-users";
 import FullSuppressionListsWorkspace from "./audience-suppression-workspace";
-import { FullManageAudienceWorkspace, FullSegmentExtensionsWorkspace } from "./audience-supporting-workspaces";
+import { FullManageAudienceWorkspace } from "./audience-supporting-workspaces";
 import { PreferenceCenterWorkspace, SubscriptionGroupWorkspace } from "./subscription-group-workspace";
 import { variantsFor as inAppVariants } from "@/lib/in-app-model";
 import InAppSchedule from "./in-app-schedule";
@@ -83,7 +86,7 @@ import {
   Sparkles, Tags, Trash2, Type, Users, Video, Webhook, X, Zap
 } from "lucide-react";
 
-type Channel = "email" | "push" | "iam" | "content" | "banner" | "sms" | "webhook" | "whatsapp" | "line" | "multichannel" | "operator" | "feature" | "api";
+type Channel = "email" | "push" | "iam" | "content" | "banner" | "sms" | "webhook" | "whatsapp" | "line" | "kakao" | "multichannel" | "operator" | "feature" | "api";
 type CampaignStatus = "Draft" | "Active" | "Stopped" | "Archived" | "Idle";
 type Campaign = { id: string; name: string; channel: Channel; status: CampaignStatus; schedule: string; sent: number; edited: string; subject?: string; body?: string; audience?: string; conversion?: string; config?: Record<string, unknown> };
 export type EmailEditorMode = "operator" | "drag" | "html" | "plain" | "template";
@@ -116,7 +119,7 @@ const drawers: Record<string, string[]> = {
   analytics: ["Predictive Churn", "Predictive Events", "Report Builder", "Custom Events Report", "Global Control Group Report", "Query Builder", "Engagement Reports", "Revenue Report", "Segment Insights", "Dashboard Builder", "Email Performance", "Push Performance", "SMS/MMS/RCS Performance", "Conversions"],
   partners: ["Technology Partners", "Currents", "Data Sharing", "Solutions Partners"],
   data: ["Custom Attributes", "Custom Events", "Catalogs", "Import Users", "Promotion Codes", "Products", "Cloud Data Ingestion", "Data Transformation"],
-  settings: ["App Settings", "APIs and Identifiers", "Message Activity Log", "Event User Log", "Internal Groups", "Exports Log", "Tag Management", "Email Preferences", "Frequency Capping Rules", "Push Settings", "Approval Workflow", "Localization Settings", "Banner Placements", "Brand Guidelines", "Messaging Rate Limits", "Billing", "User Management"],
+  settings: ["App Settings", "Webhook Credentials", "APIs and Identifiers", "Message Activity Log", "Event User Log", "Internal Groups", "Exports Log", "Tag Management", "Email Preferences", "Frequency Capping Rules", "Message Prioritization", "Push Settings", "Approval Workflow", "Localization Settings", "Banner Placements", "Brand Guidelines", "Messaging Rate Limits", "Billing", "User Management"],
   agents: ["Canvas Step Agents", "Data Agents", "Catalog Agents"]
 };
 
@@ -132,6 +135,7 @@ const channelMeta: Record<Channel, { title: string; icon: typeof Mail; descripti
   webhook: { title: "Webhook", icon: Webhook, description: "Call an external service with campaign data." },
   whatsapp: { title: "WhatsApp", icon: MessageCircle, description: "Send an approved WhatsApp template." },
   line: { title: "LINE", icon: MessageCircle, description: "Send a message through LINE Official Account." },
+  kakao: { title: "KakaoTalk", icon: MessageCircle, description: "Send a KakaoTalk template through the delivery gateway." },
   feature: { title: "Feature flag experiment", icon: Flag, description: "Roll out a remote feature setting." },
   api: { title: "API campaign", icon: Code2, description: "Track messages sent from an API." }
 };
@@ -168,6 +172,23 @@ export default function Dashboard() {
   const workspaceId=audienceWorkspaceId(pathname,searchParams);
   const campaignView=searchParams.get("view");
   const [toast, setToast] = useState("");
+  const [pendingContent,setPendingContent]=useState<string>('');
+  useEffect(()=>{
+    if(!pendingContent&&(!editing?.id||editing.status!=='Active'||!/(connected_content|renderblock|content_blocks)/i.test(JSON.stringify(editing))))return;
+    let cancelled=false,timer:ReturnType<typeof setTimeout>;
+    const path=pendingContent||'/api/campaigns/'+encodeURIComponent(editing!.id)+'/content-progress?workspaceId='+encodeURIComponent(String(editing?.config?.workspaceId??'local'));
+    const poll=async()=>{
+      const response=await fetch(path).catch(()=>null);
+      if(cancelled||!response?.ok)return;
+      const progress=await response.json();
+      if(cancelled)return;
+      if(progress.waiting||progress.reconciliation||pendingContent)setToast(progress.waiting+' waiting · '+progress.reconciliation+' awaiting reconciliation · '+progress.aborted+' aborted'+(progress.nextDueAt?' · Next attempt '+new Date(progress.nextDueAt).toLocaleString():'')+' '+progress.reasons.join(', '));
+      if(progress.waiting)timer=setTimeout(poll,3000);
+      else if(pendingContent)setPendingContent('');
+    };
+    void poll();
+    return ()=>{cancelled=true;clearTimeout(timer);};
+  },[pendingContent,editing]);
   const [operatorOpen, setOperatorOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -257,8 +278,10 @@ export default function Dashboard() {
     const saved = await savedResponse.json() as Campaign;
     if (publish) {
       const launched = await fetch(`/api/campaigns/${saved.id}/launch`, { method: "POST" });
-      if (!launched.ok) { setToast("Campaign saved, but launch validation failed."); return false; }
-      const result = await launched.json(); setEditing(current=>current?.id===next.id?result.campaign:current); setToast(result.run.queued?`Campaign activated: ${result.run.queued} deliveries queued.`:`Campaign processed: ${result.run.delivered} delivered, ${result.run.accepted??0} accepted, ${result.run.prepared??0} prepared, ${result.run.available??0} available to SDK.`);
+      if (!launched.ok) { const result=await launched.json().catch(()=>null); setToast(result?.error??"Campaign launch failed."); return false; }
+      const result = await launched.json();
+      if(result.run.waiting||result.run.reconciliation)setPendingContent('/api/campaigns/'+encodeURIComponent(saved.id)+'/content-progress?workspaceId='+encodeURIComponent(String(saved.config?.workspaceId??'local'))+'&run='+encodeURIComponent(result.run.id));
+      setEditing(current=>current?.id===next.id?result.campaign:current); setToast(result.run.queued?`Campaign activated: ${result.run.queued} deliveries queued.`:`Campaign processed: ${result.run.delivered} delivered, ${result.run.accepted??0} accepted, ${result.run.prepared??0} prepared, ${result.run.available??0} available to SDK.`);
     } else { setEditing(current=>current?.id===next.id?saved:current); if (!silent) setToast("Draft saved."); }
     await refreshCampaigns();
     return true;
@@ -312,7 +335,7 @@ export default function Dashboard() {
       <div className="trial">◷ &nbsp;{translate(locale, "8 days left in your free trial.")} <button>{translate(locale, "Connect with sales")}</button></div>
       <header className="topbar"><button className="search-button" onClick={() => setSearchOpen(true)}><Search size={16}/> {translate(locale, "Search workspace")} <kbd>⌘K</kbd></button><div className="top-actions"><button className="icon-ghost" title={translate(locale, "Take a tour")} onClick={() => setTourOpen(true)}><>{fidelityNavigation ? <img src="/braze-campaigns/support.svg" alt=""/> : <CircleHelp size={18}/>}</></button>{fidelityNavigation ? <span className="campaign-community" title="Community"><img src="/braze-campaigns/community.svg" alt="Community"/></span> : <Users size={18}/>} <span className="language-menu"><button className="icon-ghost" aria-label={translate(locale, "Language")} aria-expanded={languageOpen} onClick={() => setLanguageOpen(!languageOpen)}><>{fidelityNavigation ? <img src="/braze-campaigns/language.svg" alt=""/> : <Globe2 size={18}/>}</></button>{languageOpen && <div role="menu" aria-label="Language">{supportedLocales.map(value => <button role="menuitemradio" aria-checked={locale === value} key={value} onClick={() => { changeLocale(value); setLanguageOpen(false); }}>{localeNames[value]}</button>)}</div>}</span><span className="anchor"><button className="icon-ghost" aria-label="Notifications" onClick={() => { setNotificationsOpen(!notificationsOpen); setProfileOpen(false); }}><>{fidelityNavigation ? <img src="/braze-campaigns/notifications.svg" alt=""/> : <Bell size={18}/>}</></button><NotificationsMenu locale={locale} open={notificationsOpen} onClose={() => setNotificationsOpen(false)} openPage={openPage}/></span><span className="anchor"><button className="profile" aria-label="Profile" aria-expanded={profileOpen} onClick={() => { setProfileOpen(!profileOpen); setNotificationsOpen(false); }}>{fidelityNavigation ? <img src="/braze-campaigns/profile.svg" alt=""/> : "S"}</button><ProfileMenu locale={locale} open={profileOpen} onClose={() => setProfileOpen(false)} notify={setToast} openPage={openPage}/><ChevronDown size={17}/></span><button className="operator-trigger" aria-label="Open BrazeAI Operator" onClick={() => setOperatorOpen(!operatorOpen)}><>{fidelityNavigation ? <img src="/braze-campaigns/operator.svg" alt=""/> : <Sparkles size={17}/>}</></button></div></header>
       {!['catalogs', 'global-control-group', 'segments', 'manage-audience', 'subscription-group-management', 'search-users', 'email-preference-centers', 'segment-insights', 'locations'].includes(page) && <div className="page-tabs"><button className={className("page-tab", !editing && !viewing && "selected")} onClick={() => openPage(editing||viewing ? "campaigns" : page)}>{editing||viewing ? translate(locale, "Campaigns") : translate(locale, page === "performance" ? "Performance Overview" : page === "agents" ? "Agent Console" : page === "partners" ? "Partner Integrations" : page === "data" ? "Data Settings" : titleFrom(page))}</button>{(editing||viewing) && <button className="page-tab selected">{viewing?"Details for":translate(locale, "Edit")} '{(editing??viewing)?.name}' <X size={14} onClick={() => openPage("campaigns")}/></button>}</div>}
-      {viewing ? <CampaignAnalytics campaign={viewing} onEdit={()=>openCampaign(viewing,true)} onRefresh={()=>void refreshCampaigns()} notify={setToast}/> : editing ? <CampaignEditor locale={locale} key={editing.id} campaign={editing} onSave={saveCampaign} onClose={() => openPage("campaigns")} notify={setToast}/> : <PageContent workspaceId={workspaceId} onRefresh={refreshCampaigns} locale={locale} page={page} campaigns={campaigns} openPage={openPage} onEdit={openCampaign} onCreate={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setCreateAnchor({ position: "fixed", top: rect.bottom + 6, left: Math.max(16, rect.right - 325), zIndex: 61 }); }} onStop={stopCampaign} onArchive={archiveCampaign} onDuplicate={duplicateCampaign} notify={setToast} onTour={() => setTourOpen(true)} />}
+      {viewing ? <CampaignAnalytics campaign={viewing} locale={locale} onEdit={()=>openCampaign(viewing,true)} onRefresh={()=>void refreshCampaigns()} notify={setToast}/> : editing ? <CampaignEditor locale={locale} key={editing.id} campaign={editing} onSave={saveCampaign} onClose={() => openPage("campaigns")} notify={setToast}/> : <PageContent workspaceId={workspaceId} onRefresh={refreshCampaigns} locale={locale} page={page} campaigns={campaigns} openPage={openPage} onEdit={openCampaign} onCreate={(event) => { const rect = event.currentTarget.getBoundingClientRect(); setCreateAnchor({ position: "fixed", top: rect.bottom + 6, left: Math.max(16, rect.right - 325), zIndex: 61 }); }} onStop={stopCampaign} onArchive={archiveCampaign} onDuplicate={duplicateCampaign} notify={setToast} onTour={() => setTourOpen(true)} />}
     </main>
     {drawer && <NavigationDrawer locale={locale} name={titleFrom(drawer)} items={drawers[drawer]} activePage={page} close={() => setDrawer(null)} open={openPage} openCampaignChannel={openCampaignChannel} />}
     {createAnchor && <CreateMenu locale={locale} anchor={createAnchor} campaigns={campaigns} start={start} close={() => setCreateAnchor(null)} />}
@@ -325,7 +348,7 @@ export default function Dashboard() {
 
 function NavigationDrawer({ locale, name, items, activePage, close, open, openCampaignChannel }: { locale: Locale; name: string; items: string[]; activePage: string; close: () => void; open: (page: string) => void; openCampaignChannel: (channel: Channel) => void }) {
   const [channelsOpen, setChannelsOpen] = useState(false);
-  const channels: Channel[] = ["multichannel", "email", "iam", "push", "banner", "content", "sms", "webhook", "whatsapp", "line"];
+  const channels: Channel[] = ["multichannel", "email", "iam", "push", "banner", "content", "sms", "webhook", "whatsapp", "line", "kakao"];
   const featureIcons = { "Feature Flags": Flag, "Landing Pages": LayoutDashboard, "Surveys": ClipboardList, "Content Calendar": CalendarDays, "Messaging Observability": Activity } as const;
   return <div className={`drawer-backdrop ${name === "Audience" ? "audience-drawer-backdrop" : ""}`} onMouseDown={close}><section className={`nav-drawer ${name === "Audience" ? "audience-navigation-drawer" : ""}`} onMouseDown={e => e.stopPropagation()}><header><h2>{translate(locale, name)}</h2><button type="button" aria-label={translate(locale, "Close navigation")} onClick={close}><X size={18}/></button></header><div className="drawer-list">{items.map((item, index) => { const key = pageKeyForDrawerItem(item); const FeatureIcon = featureIcons[item as keyof typeof featureIcons]; return <div key={item}><button type="button" aria-current={activePage === key ? "page" : undefined} onClick={() => open(key)}><span className="drawer-icon">{name === "Audience" ? <img src={`/braze-audience/nav-${key}.svg`} width={32} height={32} alt=""/> : item==="Campaigns"?<CampaignChannelIcon channel="campaign" size={34}/>:item==="Banners"?<CampaignChannelIcon channel="banner" size={26}/>:FeatureIcon?<FeatureIcon size={20}/>:index % 3 === 0 ? <Grid2X2 size={18}/> : index % 3 === 1 ? <Activity size={18}/> : <Settings size={18}/>}</span><span><b>{translate(locale, item)}</b><small>{translate(locale, drawerDescription(item))}</small></span><ChevronRight size={16}/></button>{name === "Messaging" && item === "Campaigns" && <div className="drawer-channel-group"><button type="button" className="drawer-channel-toggle" aria-expanded={channelsOpen} onClick={() => setChannelsOpen(!channelsOpen)}>{translate(locale, channelsOpen?"Hide by channel":"View by channel")} <ChevronDown size={14} className={channelsOpen ? "open" : ""}/></button>{channelsOpen && <div className="drawer-channel-list">{channels.map(channel => <button type="button" key={channel} onClick={() => openCampaignChannel(channel)}><CampaignChannelIcon channel={channel}/>{translate(locale, channel==="iam"?"In-App Message":channel==="push"?"Push Notification":channelMeta[channel].title)}</button>)}</div>}</div>}</div>; })}</div></section></div>;
 }
@@ -336,7 +359,7 @@ function drawerDescription(name: string) {
 }
 
 function CreateMenu({ locale, anchor, campaigns, start, close }: { locale: Locale; anchor: CSSProperties; campaigns:Campaign[]; start: (channel: Channel) => void; close: () => void }) {
-  const standard: Channel[] = ["email", "push", "iam", "content", "banner", "sms", "webhook", "whatsapp", "line"];
+  const standard: Channel[] = ["email", "push", "iam", "content", "banner", "sms", "webhook", "whatsapp", "line", "kakao"];
   return <div className="create-popover-layer" style={{ position: "fixed", inset: 0, zIndex: 60 }} onMouseDown={close}><section className="create-menu" style={{...anchor,maxHeight:`min(374px, calc(100dvh - ${Number(anchor.top??120)+16}px))`,overflowY:"auto",overscrollBehavior:"contain"}} onMouseDown={e => e.stopPropagation()}><button className="create-option operator-option" onClick={() => start("operator")}><Sparkles size={17}/><span><b>{translate(locale, "Create with Operator")}</b></span></button><p>{translate(locale, "MESSAGE ONE OR MORE CHANNELS")}</p><button className="create-option" onClick={() => start("multichannel")}><span><b>{translate(locale, "Multichannel")}</b></span></button><p>{translate(locale, "SINGLE CHANNEL")}</p>{standard.map(channel => { const meta = channelMeta[channel]; return <button className="create-option" key={channel} onClick={() => start(channel)}><span><b>{translate(locale, meta.title)}</b><small>{channel === "iam" ? `(${campaigns.filter(c=>c.channel===channel&&c.status==="Active").length} / 200 ${translate(locale, "Active").toLowerCase()})` : channel === "content" ? `(${campaigns.filter(c=>c.channel===channel&&c.status==="Active").length} / 500 ${translate(locale, "Active").toLowerCase()})` : channel === "banner" ? `(${campaigns.filter(c=>c.channel===channel&&c.status==="Active").length} / 200 ${translate(locale, "Active").toLowerCase()})` : ""}</small></span></button>; })}<p>{translate(locale, "FEATURE FLAGS")}</p><button className="create-option" onClick={() => start("feature")}><span><b>{translate(locale, "Feature flag experiment")}</b><small>({campaigns.filter(c=>c.channel==="feature"&&c.status==="Active").length} / 1 {translate(locale, "Active").toLowerCase()})</small></span></button><p>{translate(locale, "TRACK MESSAGES SENT VIA API")}</p><button className="create-option" onClick={() => start("api")}><span><b>{translate(locale, "API campaign")}</b></span></button></section></div>;
 }
 
@@ -354,26 +377,34 @@ function PageContent({ workspaceId, onRefresh, locale, page, campaigns, openPage
   if (page === "ai-decisioning") return <DecisioningWorkspace key={workspaceId+page} notify={notify}/>;
   if (page === "item-recommendations") return <RecommendationWorkspace key={workspaceId+page} notify={notify}/>;
   if (page === "segment-insights") return <AudienceSegmentInsights locale={locale}/>;
-  if (page === "segment-extensions") return <FullSegmentExtensionsWorkspace key={page} locale={locale} notify={notify} openPage={openPage}/>;
+  if (page === "segment-extensions") return <><SegmentExtensions key={workspaceId} workspaceId={workspaceId}/>
+    <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="extension"/></div></>;
   if (page === "import-users") return <AudienceImportUsers key={page} locale={locale} notify={notify}/>;
   if (page === "locations") return <FullLocationsWorkspace key={page} locale={locale} notify={notify}/>;
-  if (page === "manage-audience") return <FullManageAudienceWorkspace key={page} locale={locale} notify={notify} openPage={openPage}/>;
+  if (page === "manage-audience") return <FullManageAudienceWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "suppression-lists") return <FullSuppressionListsWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "media-library") return <MediaLibraryWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "promotion-codes") return <PromotionCodesWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "brand-guidelines") return <BrandGuidelinesWorkspace key={page} locale={locale} notify={notify}/>;
-  if (page === "query-builder") return <QueryBuilderWorkspace key={page} locale={locale} notify={notify}/>;
+  if (page === "query-builder") return <><QueryBuilderWorkspace key={page} locale={locale} notify={notify}/>
+    <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="query"/></div></>;
+  if (page === "cloud-data-ingestion") return <><SupplementaryWorkspace key={page+workspaceId} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>
+    <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind="ingestion"/><DataPlatformPanel workspaceId={workspaceId} kind="connected"/></div></>;
+  if (page === "currents" || page === "data-sharing") return <><SupplementaryWorkspace key={page+workspaceId} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>
+    <div className="page-content"><DataPlatformPanel workspaceId={workspaceId} kind={page==="currents"?"currents":"sharing"}/></div></>;
+  if (page === "webhook-credentials") return <WebhookCredentialsWorkspace key={workspaceId} workspaceId={workspaceId}/>;
   if (page === "frequency-capping-rules") return <FrequencyCappingWorkspace key={page} locale={locale} notify={notify}/>;
+  if (page === "message-prioritization") return <FrequencyCappingWorkspace key={page} locale={locale} notify={notify} priorityMode/>;
   if (page === "tag-management") return <TagManagementWorkspace key={page} locale={locale} notify={notify}/>;
   if (page === "custom-attributes") return <CustomAttributesWorkspace key={page} locale={locale}/>;
   if (page === "email-preferences") return <EmailPreferencesWorkspace notify={notify}/>;
-  if (["report-builder", "custom-events-report", "global-control-group-report", "engagement-reports", "revenue-report", "segment-insights", "dashboard-builder", "email-performance", "push-performance", "sms-mms-rcs-performance", "conversions"].includes(page)) return <AnalyticsWorkspace key={page} page={page} notify={notify}/>;
+  if (["report-builder", "custom-events-report", "global-control-group-report", "engagement-reports", "revenue-report", "segment-insights", "dashboard-builder", "email-performance", "push-performance", "sms-mms-rcs-performance", "conversions"].includes(page)) return <AnalyticsWorkspace key={page+workspaceId} page={page} workspaceId={workspaceId} locale={locale} notify={notify}/>;
   if (page === "search-users") return <AudienceUserSearch locale={locale} notify={notify}/>;
   if (page === "global-control-group") return <GlobalControlGroup locale={locale} notify={notify}/>;
   if (page === "catalogs") return <CatalogWorkspace locale={locale} notify={notify}/>;
   if (page === "subscription-group-management") return <AudienceSubscriptionWorkspace locale={locale} notify={notify}/>;
   if (page === "email-preference-centers") return <AudiencePreferenceWorkspace locale={locale} notify={notify}/>;
-  if (["email-templates", "push-templates", "in-app-message-templates", "webhook-templates", "canvas-templates", "banner-templates", "email-link-templates"].includes(page)) return <TemplateWorkspace key={page} locale={locale} notify={notify} page={page}/>;
+  if (["email-templates", "push-templates", "in-app-message-templates", "webhook-templates", "canvas-templates", "banner-templates", "email-link-templates"].includes(page)) return <TemplateWorkspace key={page+workspaceId} locale={locale} workspaceId={workspaceId} notify={notify} page={page}/>;
   return <SupplementaryWorkspace key={`${page}:${workspaceId}`} page={page} workspaceId={workspaceId} notify={notify} openPage={openPage}/>;
 }
 
@@ -643,7 +674,7 @@ export function EmailSendingEditor({ locale, draft, sending, save, onClose, onOp
 
 
 function ChannelFields({ locale, draft, update, saveCampaign, openTest = () => {}, notify = () => {} }: { locale: Locale; draft: Campaign; update: (patch: Partial<Campaign>) => void; saveCampaign: (patch: Partial<Campaign>) => Promise<boolean>; openTest?: () => void; notify?: (m: string) => void }) {
-  if (["banner","content","line"].includes(draft.channel)) return <CampaignMessageEditor draft={draft} update={patch=>update(patch as Partial<Campaign>)} openTest={openTest}/>;
+  if (["banner","content","line","kakao"].includes(draft.channel)) return <CampaignMessageEditor draft={draft} update={patch=>update(patch as Partial<Campaign>)} openTest={openTest}/>;
   const channel = draft.channel;
   if (channel === "push") return <PushFields locale={locale} draft={draft} update={update}/>;
   if (channel === "content") return <ContentCardFields draft={draft} update={update}/>;
@@ -862,11 +893,11 @@ function ReviewReach({ draft }: { draft: Campaign }) {
 }
 function ChannelConfigReview({ draft }: { draft: Campaign }) {
   const fields: Record<Channel, [string, string][]> = {
-    email: [], push: [["notificationType", "Notification type"], ["clickBehavior", "On-click behavior"], ["pushDestination", "Push destination"], ["androidPriority", "Android delivery priority"]],
+    email: [], kakao: [["kakaoTemplateId", "Template ID"]], push: [["notificationType", "Notification type"], ["clickBehavior", "On-click behavior"], ["pushDestination", "Push destination"], ["androidPriority", "Android delivery priority"]],
     iam: [["layout", "Layout"], ["trigger", "Display trigger"], ["closeBehavior", "Close behavior"]], content: [["cardType", "Card type"], ["category", "Category"], ["clickAction", "Click action"]], banner: [["placement", "Placement"], ["priority", "Priority"], ["buttonLabel", "Button label"]], sms: [["messageType", "Message type"], ["subscriptionGroup", "Subscription group"], ["sendingNumber", "Sending number"]], webhook: [["method", "Method"], ["url", "Webhook URL"], ["auth", "Authentication"]], whatsapp: [["template", "Template"], ["language", "Language"], ["headerMedia", "Header media"]], line: [["messageType", "Message type"], ["officialAccount", "Official Account"]], multichannel: [["channels", "Channels"], ["rule", "Orchestration rule"]], operator: [["generated", "Operator generated"]], feature: [["rollout", "Rollout percentage"]], api: [["externalAttribution", "External attribution"]]
   };
   const values = channelValues(draft);
-  const defaults: Partial<Record<Channel, Record<string, string>>> = { push: { notificationType: "Standard push", clickBehavior: "Open app/site", pushDestination: "All devices", androidPriority: "Normal" }, iam: { layout: "Modal", trigger: "On session start", closeBehavior: "Dismiss on outside click" }, content: { cardType: "Classic", category: "Promotions", clickAction: "Deep link" }, banner: { placement: "home_top", priority: "Normal", buttonLabel: "Learn more" }, sms: { messageType: "SMS", subscriptionGroup: "Promotional messages", sendingNumber: "+1 415 555 0100" }, webhook: { method: "POST", auth: "None" }, whatsapp: { template: "September offer · Approved", language: "English (US)", headerMedia: "None" }, line: { messageType: "Text", officialAccount: "Demo – Thinkingai" }, multichannel: { channels: "Email, Push notification", rule: "Send all channels at once" }, feature: { rollout: "50" }, api: { externalAttribution: "Enabled" } };
+  const defaults: Partial<Record<Channel, Record<string, string>>> = { push: { notificationType: "Standard push", clickBehavior: "Open app/site", pushDestination: "All devices", androidPriority: "Normal" }, iam: { layout: "Modal", trigger: "On session start", closeBehavior: "Dismiss on outside click" }, content: { cardType: "Classic", category: "Promotions", clickAction: "Deep link" }, banner: { placement: "home_top", priority: "Normal", buttonLabel: "Learn more" }, sms: { messageType: "SMS", subscriptionGroup: "Promotional messages", sendingNumber: "+1 415 555 0100" }, webhook: { method: "POST", auth: "None" }, line: { messageType: "Text", officialAccount: "Demo – Thinkingai" }, multichannel: { channels: "Email, Push notification", rule: "Send all channels at once" }, feature: { rollout: "50" }, api: { externalAttribution: "Enabled" } };
   return <dl className="channel-review-values">{fields[draft.channel].map(([key, label]) => <div key={key}><dt>{label}:</dt><dd>{Array.isArray(values[key]) ? values[key].join(", ") : typeof values[key] === "boolean" ? values[key] ? "Enabled" : "Disabled" : String(values[key] ?? defaults[draft.channel]?.[key] ?? "Not configured")}</dd></div>)}</dl>;
 }
 function ReviewAudiencePopulation({ draft }: { draft: Campaign }) {

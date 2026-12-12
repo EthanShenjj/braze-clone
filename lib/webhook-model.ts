@@ -1,3 +1,5 @@
+import { renderBrazeLiquid } from "./email-liquid.ts";
+
 export type WebhookMethod = "POST" | "GET" | "PUT" | "DELETE";
 export type WebhookBodyType = "json" | "text";
 export type WebhookHeader = { id: string; key: string; value: string };
@@ -133,17 +135,20 @@ function isMethod(value: unknown): value is WebhookMethod {
   return value === "POST" || value === "GET" || value === "PUT" || value === "DELETE";
 }
 
-function lookup(path: string, context: Record<string, unknown>): unknown {
-  const normalized = path.replace(/^\$\{/, "").replace(/\}$/, "").replace(/^custom_attribute\.\$\{/, "attributes.").replace(/\}$/, "");
-  return normalized.split(".").reduce<unknown>((value, key) => value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, context);
+export function webhookRenderLocale(context: Record<string, unknown>) {
+  const language = typeof context.language === "string" ? context.language.trim() : "";
+  return language || "en";
 }
 
 export function renderWebhookText(input: string, context: Record<string, unknown>, locale = "en", translations: Record<string, Record<string, string>> = {}) {
-  const localized = input.replace(/{%\s*translation\s+([\w.-]+)\s*%}([\s\S]*?){%\s*endtranslation\s*%}/g, (_match, key: string, fallback: string) => translations[locale]?.[key] ?? fallback);
-  return localized.replace(/{{\s*((?:custom_attribute\.)?\$\{[^}]+\}|[\w.]+)\s*(?:\|\s*default\s*:\s*(['"])(.*?)\2\s*)?}}/g, (_match, rawPath: string, _quote: string, defaultValue: string) => {
-    const value = lookup(rawPath.trim(), context);
-    return value === undefined || value === null || value === "" ? defaultValue ?? "" : String(value);
-  });
+  const language = locale.toLowerCase().replaceAll("_","-");
+  const available = new Map(Object.entries(translations).map(([key,value])=>[key.toLowerCase().replaceAll("_","-"),value]));
+  const localized = input.replace(/{%\s*translation\s+([\w.-]+)\s*%}([\s\S]*?){%\s*endtranslation\s*%}/g,
+    (_match, key: string, fallback: string) => available.get(language)?.[key] ?? available.get(language.split("-")[0])?.[key] ?? fallback);
+  if (!localized.includes("{{") && !localized.includes("{%")) return localized;
+  const object = (value: unknown) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const canvasContext = { ...object(context.canvas_entry_properties), ...object(context.canvas_context), ...object(context.context) };
+  return renderBrazeLiquid(localized, context, { context: canvasContext });
 }
 
 export function renderWebhookBody(variant: WebhookVariant, context: Record<string, unknown>, locale = "en") {
@@ -168,8 +173,8 @@ export function validateWebhookVariant(variant: WebhookVariant, context: Record<
   const missingDefaults = [...`${variant.url}\n${variant.body}\n${variant.headers.map(header => header.value).join("\n")}`.matchAll(/{{\s*((?:custom_attribute\.)?\$\{[^}]+\})[\s\S]*?}}/g)]
     .filter(match => !match[0].includes("default"));
   if (missingDefaults.length) issues.push(`${variant.name}: Add a default value to every personalized Liquid variable.`);
-  const renderedUrl = renderWebhookText(variant.url, context, locale, variant.translations);
   try {
+    const renderedUrl = renderWebhookText(variant.url, context, locale, variant.translations);
     const parsed = new URL(renderedUrl);
     if (!['http:', 'https:'].includes(parsed.protocol)) issues.push(`${variant.name}: Webhook URL must use HTTP or HTTPS.`);
     if (parsed.username || parsed.password) issues.push(`${variant.name}: Put credentials in an Authorization header, not in the URL.`);
@@ -183,7 +188,9 @@ export function validateWebhookVariant(variant: WebhookVariant, context: Record<
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) issues.push(`${variant.name}: Header “${key}” is invalid.`);
     if (seen.has(key.toLowerCase())) issues.push(`${variant.name}: Header “${key}” is duplicated.`);
     seen.add(key.toLowerCase());
-    if (/[\r\n]/.test(header.value)) issues.push(`${variant.name}: Header “${key}” contains an invalid line break.`);
+    try {
+      if (/[\r\n]/.test(renderWebhookText(header.value, context, locale, variant.translations))) issues.push(`${variant.name}: Header “${key}” contains an invalid line break.`);
+    } catch { issues.push(`${variant.name}: Header “${key}” contains invalid Liquid.`); }
   }
   if (variant.method === "GET" && variant.body.trim()) issues.push(`${variant.name}: GET webhooks cannot include a request body.`);
   if (variant.bodyType === "json" && variant.method !== "GET") {
@@ -196,6 +203,9 @@ export function validateWebhookVariant(variant: WebhookVariant, context: Record<
       try { JSON.parse(renderWebhookBody(variant, context, locale)); }
       catch { issues.push(`${variant.name}: Request body must be valid JSON after personalization.`); }
     }
+  } else if (variant.method !== "GET") {
+    try { renderWebhookBody(variant, context, locale); }
+    catch { issues.push(`${variant.name}: Request body contains invalid Liquid.`); }
   }
   return [...new Set(issues)];
 }
@@ -206,7 +216,9 @@ export function redactHeaders(headers: WebhookHeader[]) {
 
 export function formatWebhookRequestPreview(variant: WebhookVariant, context: Record<string, unknown>, locale: string) {
   const render = (value: string) => renderWebhookText(value, context, locale, variant.translations);
-  const headers = redactHeaders(variant.headers.filter(header => header.key.trim())).map(header => `${header.key}: ${render(header.value)}`);
-  const body = renderWebhookBody(variant, context, locale);
-  return [`${variant.method} ${render(variant.url) || "[missing URL]"}`, ...headers].join("\n") + (body ? `\n\n${body}` : "");
+  try {
+    const headers = redactHeaders(variant.headers.filter(header => header.key.trim())).map(header => `${header.key}: ${render(header.value)}`);
+    const body = renderWebhookBody(variant, context, locale);
+    return [`${variant.method} ${render(variant.url) || "[missing URL]"}`, ...headers].join("\n") + (body ? `\n\n${body}` : "");
+  } catch { return "The request preview could not render the configured Liquid."; }
 }

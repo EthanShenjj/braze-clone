@@ -1,0 +1,12 @@
+.panel{padding:24px;background:white;border:1px solid #d8dde6;border-radius:10px;max-width:100%;min-width:0}
+.panel fieldset{border:0;padding:0;margin:0;min-width:0}
+.controls,.sources{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:18px 0}
+.controls label{display:grid;gap:6px;font-size:13px}
+.controls input,.controls select,.panel button{border:1px solid #bfc6d3;border-radius:6px;padding:8px 10px;min-height:38px}
+.panel button:disabled{opacity:.5}
+.sources{max-height:200px;overflow:auto}
+.sources label{display:flex;gap:8px;align-items:center;padding:10px;background:#f6f6fc;border-radius:6px}
+.table{overflow:auto;max-height:560px;margin-bottom:14px}
+.table table{border-collapse:collapse;width:100%;font-size:13px}
+.table td,.table th{padding:10px;text-align:left;max-width:210px;overflow-wrap:anywhere;border-bottom:1px solid #e0e3ee}
+.table th{position:sticky;top:0;background:#f7f8fb}

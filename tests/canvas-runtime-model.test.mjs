@@ -39,7 +39,7 @@ test('entry activity, purchase, profile and subscription triggers accept their a
   [{type:'Update Subscription Group Status',subscriptionGroupId:'group1',updateSource:'REST API'},{kind:'subscription_group',subscriptionGroupId:'group2',updateSource:'REST API'},false],
   [{type:'Update Subscription Group Status',subscriptionGroupId:'group1',updateSource:'REST API'},{kind:'subscription_group',subscriptionGroupId:'group1',updateSource:'SDK'},false],
   [{type:'Add an Email Address'},{kind:'email_added',previousValue:null,value:'test@example.com'},true],
-  [{type:'Add an Email Address'},{kind:'email_added',previousValue:'old@example.com',value:'new@example.com'},false],
+  [{type:'Add an Email Address'},{kind:'email_added',previousValue:'old@example.com',value:'new@example.com'},true],
   [{type:'Perform Conversion Event'},{kind:'conversion'},true],
   [{type:'Perform Exception Event For Campaign',campaignId:'c1'},{kind:'exception',campaignId:'c1'},true],
   [{type:'Perform Exception Event For Campaign',campaignId:'c1'},{kind:'exception',campaignId:'foreign'},false],
@@ -201,10 +201,17 @@ test('Winning Path calculates pairwise Pearson significance before deciding whet
 test('Content Optimizer chooses defined component combinations using actual rates and keeps incomplete data in exploration',()=>{
  const config={channel:'email',optimizationEvent:'clicks',optimizerComponents:[{id:'subject',type:'Subject',variants:[{id:'s1',value:'Hello {{first_name}}'},{id:'s2',value:'Welcome'}]},{id:'body',type:'Body Content',variants:[{id:'b1',value:'Shop now'},{id:'b2',value:'Read more'}]}]};
  const outcomes=[{selections:{subject:'s1',body:'b1'},exposures:100,opens:90,clicks:5},{selections:{subject:'s2',body:'b2'},exposures:50,opens:10,clicks:10},{selections:{subject:'s2',body:'b1'},exposures:1,opens:1,clicks:1},{selections:{subject:'invented',body:'b1'},exposures:100,opens:100,clicks:100}];
- const selected=canvasOptimizerDecision(config,'canvas1','u1',outcomes);
- assert.equal(selected.status,'optimized');assert.deepEqual(selected.selections,{body:'b2',subject:'s2'});assert.deepEqual(selected.components,{'Body Content':'Read more',Subject:'Welcome'});assert.equal(selected.exposures,50);assert.equal(selected.outcomes,10);assert.equal(selected.rate,0.2);
- const opens=canvasOptimizerDecision({...config,optimizationEvent:'opens'},'canvas1','u1',outcomes);
- assert.deepEqual(opens.components,{'Body Content':'Shop now',Subject:'Hello {{first_name}}'});assert.equal(opens.rate,0.9);
+ const window={startedAt:'2026-11-01T00:00:00Z',now:'2026-11-08T00:00:00Z'};
+ assert.equal(canvasOptimizerDecision(config,'canvas1','u1',outcomes).status,'exploring');
+ const selections=Array.from({length:100},(_,index)=>canvasOptimizerDecision(config,'canvas1','u'+index,outcomes,window));
+ assert.ok(selections.every(decision=>decision.status==='optimized'));
+ const winners=selections.filter(decision=>decision.selections.body==='b2'&&decision.selections.subject==='s2');
+ assert.ok(winners.length>80&&winners.length<100);
+ assert.deepEqual(winners[0].components,{'Body Content':'Read more',Subject:'Welcome'});
+ assert.equal(winners[0].rate,0.2);
+ const opens=Array.from({length:100},(_,index)=>canvasOptimizerDecision({...config,optimizationEvent:'opens'},'canvas1','u'+index,outcomes,window));
+ assert.ok(opens.filter(decision=>decision.rate===0.9).length>80);
+ assert.equal(canvasOptimizerDecision(config,'canvas1','u1',[],{...window,now:'2026-11-16T00:00:00Z'}).status,'action_recommended');
  const exploring=canvasOptimizerDecision(config,'canvas1','u1',[]);
  assert.equal(exploring.status,'exploring');assert.equal(exploring.rate,null);assert.equal(exploring.exposures,0);assert.equal(exploring.outcomes,0);
  assert.deepEqual(exploring.selections,{body:'b1',subject:'s2'});

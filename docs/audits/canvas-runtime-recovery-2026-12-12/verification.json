@@ -1,0 +1,543 @@
+{
+  "date": "2026-12-12",
+  "scope": "local isolated databases, mock providers",
+  "external_messages": 0,
+  "production_build": {
+    "next": "16.3.5",
+    "node": "22.22.3",
+    "build_id": "pyXZ6ZkRT8UUFabW6mg6h",
+    "status": "passed"
+  },
+  "node": {
+    "tests": 957,
+    "pass": 957,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "todo": 0,
+    "seconds": 68.889750209,
+    "focused_cases": {
+      "cache": [
+        {
+          "tap_index": 369,
+          "case": "Versioned Canvas and Campaign share eligible Connected Content results and emit cache diagnostics",
+          "status": "passed"
+        },
+        {
+          "tap_index": 497,
+          "case": "A workspace cache respects request identity, age, authentication, method and size",
+          "status": "passed"
+        },
+        {
+          "tap_index": 498,
+          "case": "Explicit bypass and uncacheable POST repeat; user-specific caching is scoped to one render",
+          "status": "passed"
+        },
+        {
+          "tap_index": 499,
+          "case": "Direct identifiers stay private, plain field names and assigned aliases follow resolved cache keys",
+          "status": "passed"
+        },
+        {
+          "tap_index": 500,
+          "case": "Host eviction preserves remaining shared TTL and a shorter reader cannot extend it",
+          "status": "passed"
+        },
+        {
+          "tap_index": 501,
+          "case": "Shared Redis REST leases, one origin fetch, host fallback and cache outage",
+          "status": "passed"
+        },
+        {
+          "tap_index": 503,
+          "case": "Only bodies through 1 MiB enter a shared cache and the local reader rejects over 2 MiB",
+          "status": "passed"
+        }
+      ],
+      "campaign_retries": [
+        {
+          "tap_index": 502,
+          "case": "302 and 404 do not retry, failed save leaves previous variable, explicit abort wins",
+          "status": "passed"
+        },
+        {
+          "tap_index": 504,
+          "case": "After the second 503 a killed delivery worker leaves one pinned recipient for two competing processes",
+          "status": "passed"
+        },
+        {
+          "tap_index": 505,
+          "case": "Expired owners cannot submit or release another worker, unknown submissions are quarantined",
+          "status": "passed"
+        },
+        {
+          "tap_index": 506,
+          "case": "429 and timeout failures exhaust exactly five retries across fresh leases",
+          "status": "passed"
+        },
+        {
+          "tap_index": 507,
+          "case": "Non-idempotent POST followed by a retry is replayed only inside the original task",
+          "status": "passed"
+        },
+        {
+          "tap_index": 508,
+          "case": "Stopping an active Campaign cancels a due retry before another origin or gateway request",
+          "status": "passed"
+        }
+      ],
+      "report_builder": [
+        {
+          "tap_index": 310,
+          "case": "Optimizer reports unique actual sends, qualifying engagement and historical publication cohorts",
+          "status": "passed"
+        },
+        {
+          "tap_index": 729,
+          "case": "Saved, cloned, revoked and mixed-team reports recheck edit, delete and export at the server",
+          "status": "passed"
+        },
+        {
+          "tap_index": 731,
+          "case": "Two canvases and three steps share IDs but totals are weighted once per logical send",
+          "status": "passed"
+        },
+        {
+          "tap_index": 732,
+          "case": "101 combinations survive full CSV export",
+          "status": "passed"
+        },
+        {
+          "tap_index": 733,
+          "case": "Out-of-order push device receipts, a seven day edge, no bots and uncertain RCS read denominator",
+          "status": "passed"
+        },
+        {
+          "tap_index": 736,
+          "case": "Workspace, team, read/edit/delete, PII and revocation rechecked per request",
+          "status": "passed"
+        }
+      ],
+      "profile_history": [
+        {
+          "tap_index": 719,
+          "case": "FCM signs OAuth assertions, scopes devices, records genuine receipts once, and removes unregistered tokens",
+          "status": "passed"
+        },
+        {
+          "tap_index": 724,
+          "case": "Meta sends a matched sender template and tracks signed, early and reordered statuses by message ID",
+          "status": "passed"
+        },
+        {
+          "tap_index": 730,
+          "case": "Redacted profile history exposes send identifiers without body, destination or raw receipts",
+          "status": "passed"
+        },
+        {
+          "tap_index": 734,
+          "case": "Per-channel caps are independent, scoped to 30 days, and immutable on merge",
+          "status": "passed"
+        },
+        {
+          "tap_index": 735,
+          "case": "Reverse delivery order and variant edits cannot rewrite a send snapshot",
+          "status": "passed"
+        }
+      ]
+    }
+  },
+  "reference_observations": {
+    "matched": 64,
+    "different": 0,
+    "fixed": 42,
+    "preserved_controls": 22,
+    "tap_index": 217
+  },
+  "python": [
+    {
+      "name": "predictive",
+      "passed": 3,
+      "seconds": 35.041
+    },
+    {
+      "name": "recommendation",
+      "passed": 2,
+      "seconds": 14.026
+    }
+  ],
+  "http": [
+    {
+      "script": "audience-full-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 4.428,
+      "script_sha256": "404f6b557aa6c1065c4ded553c9e6a425579ab9a25cd76a99ac4a257d5f7550c"
+    },
+    {
+      "script": "audience-system-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 5.13,
+      "script_sha256": "8532b3cc1bb025a1d3d4104607152ba32977583f4cb30b3ba68ae8d0db8e4f96"
+    },
+    {
+      "script": "campaign-channels-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 6.892,
+      "script_sha256": "e05f99f7e01d311bd4668e057d877c17ef2137938c2b00dd4de71a7a2e255e53"
+    },
+    {
+      "script": "canvas-deep-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 7.06,
+      "script_sha256": "3fbd6daf21d8c5b1549265c19968f17dfd79371e2fd69d0a11638b63eb953d88"
+    },
+    {
+      "script": "canvas-fidelity-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 8.997,
+      "script_sha256": "238bc743ee66e4063a59b0dcdea51e0b072f5ded33af87e9e387a9a5e77a468e"
+    },
+    {
+      "script": "canvas-management-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 8.285,
+      "script_sha256": "1c0a41870fcd77cca499ad174babc20b5018322544b28bc2bc4b44bb3aead9b7"
+    },
+    {
+      "script": "canvas-runtime-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 27.385,
+      "script_sha256": "ce7c0bf0c32374bf2be4169dfd2d584fd00626073fcdd75263c27b36e46b2340"
+    },
+    {
+      "script": "canvas-sms-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 4.707,
+      "script_sha256": "9e4a0276b591d09fa9ef0b07c7d1125ac11bcc48367210b37a3a638eb2d89400"
+    },
+    {
+      "script": "email-preferences-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.548,
+      "script_sha256": "16c2a1a8c23af2b500cbee18a8baf8b1d482ce67c78f2e39c91cb02312b94a24"
+    },
+    {
+      "script": "email-preferences-runtime-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.839,
+      "script_sha256": "841fdfdb13eee7d085f720a7ca58c450f06516e1a6895e273b73f0448d1914c1"
+    },
+    {
+      "script": "frequency-capping-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 9.814,
+      "script_sha256": "eab5c44059d75e74e0418b0977ddbbfbff67b017fc118eb0905573881c02516f"
+    },
+    {
+      "script": "in-app-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.172,
+      "script_sha256": "6d72851e5ba1ce2a7e0880e6f2a2d8834ef48698d60433002c1401c54f99630e"
+    },
+    {
+      "script": "in-app-schedule-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.067,
+      "script_sha256": "cdf13c37a5eb90e24c9d2651794e95c882cd8e982ca1067a72690079b2b96bcb"
+    },
+    {
+      "script": "in-app-traditional-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.388,
+      "script_sha256": "099b7867c52a59545a13d50d709f8d9bdc40b63495b97993289475db3005596a"
+    },
+    {
+      "script": "sms-restoration-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 2.88,
+      "script_sha256": "83d937a4ed8e3a064e9fbb19b43d6bf8066e91281e1644526d6a3f3187b28e5e"
+    },
+    {
+      "script": "subscription-safety-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 2.844,
+      "script_sha256": "6c5e402e3cf95e45534bed293395253127dd5c80c135e5de34253756e04f3ad9"
+    },
+    {
+      "script": "tag-system-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.922,
+      "script_sha256": "471439eb5cb585476a5c58b674999047428e8037cad66b4aa2393ef89041eb63"
+    },
+    {
+      "script": "whatsapp-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.94,
+      "script_sha256": "5090efc40e3b700b6bd5d1ea5a40b88c1fa5f1f115ccfe9bd098a73b33bfd99b"
+    },
+    {
+      "script": "whatsapp-media-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 3.594,
+      "script_sha256": "a742b8580ad939d1cbafd3649dfe0c145ef3a9329c8d5dcd22ebe74b6ef8dec5"
+    },
+    {
+      "script": "workspace-api.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 4.427,
+      "script_sha256": "724786ff0ab2e57c7f8d6aedfe2a8c6fe04c15cbb2301580476aa116be5e1d06"
+    },
+    {
+      "script": "global-control-api.py",
+      "status": "passed",
+      "executions": 3,
+      "details": "global_control.runs"
+    }
+  ],
+  "browser": [
+    {
+      "script": "full-workspace-browser.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 64.979,
+      "script_sha256": "c7fdf31131346fb9805706f13b74927e27a7267fc40ea74ce63acd7fcaf218bf"
+    },
+    {
+      "script": "email-personalization-e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 8.276,
+      "script_sha256": "3a23881949a12ebdbb3afd05a2ce903e4ff5d81e72e41d2005e4810e33d2723a"
+    },
+    {
+      "script": "email-mjml-e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 9.751,
+      "script_sha256": "02fb3e35aa81a00ac5ae9a8d6b02e926fee5319d20b2ecc278df720474e6b13b"
+    },
+    {
+      "script": "webhook_e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 8.206,
+      "script_sha256": "2ace0dde09128c798c2c447a4264be5d74230330df5b7d7ad3371bd313942e3b"
+    },
+    {
+      "script": "sms_editor_e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 8.867,
+      "script_sha256": "361c1d4c9760e51397d3bfdbe4d25462c53693a2a08832f810dbaefe23855d3a"
+    },
+    {
+      "script": "e2e_smoke.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 15.555,
+      "script_sha256": "9528416e07cacb00f375873725bc06e41742ec9a63334ec1b3a6b0f4a9293151"
+    },
+    {
+      "script": "workspace-interactions.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 24.376,
+      "script_sha256": "f3af376728d02a64d5b775cd03dc2b40ed1f121dbd952b94fe8ed61501d0fa0e"
+    },
+    {
+      "script": "optimizer-history-e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 6.87,
+      "script_sha256": "6766c115b61588d01b583b24b1779dd2af420e7e73f0870fe1daf4821d32c0f8"
+    },
+    {
+      "script": "canvas-content-analytics-e2e.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 6.092,
+      "script_sha256": "7ab02dfb203ac3a14fc9e03b567d6a8ba202314302bd9342ec27a99dc41d4ce3"
+    },
+    {
+      "script": "check_rail.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 5.097,
+      "script_sha256": "9f8d2c3968b0e4f2d88733cd27df83579b568dbff3191c4e011ef984257bd3c2",
+      "suite": "supplemental"
+    },
+    {
+      "script": "check_completeness.py",
+      "status": "passed",
+      "exit_code": 0,
+      "seconds_with_startup": 7.464,
+      "script_sha256": "3b087f7a29da3ca6f08b8a701119b73b84b0274de136fbe455fd3f03647664c5",
+      "suite": "supplemental"
+    }
+  ],
+  "browser_coverage": {
+    "pages": 80,
+    "generic": 0,
+    "notFound": [],
+    "httpFailures": [],
+    "consolePages": [],
+    "overflow": [],
+    "channels": 13,
+    "channelFailures": []
+  },
+  "interactions": {
+    "passed": 7,
+    "failed": [],
+    "responsiveOverflows": []
+  },
+  "global_control": {
+    "serial": true,
+    "fresh_database_per_run": true,
+    "previous_seconds": 100.972,
+    "runs": [
+      {
+        "attempt": 1,
+        "build_id": "pyXZ6ZkRT8UUFabW6mg6h",
+        "initial_users": 1000,
+        "additional_users": 100,
+        "started_epoch_seconds": 1797055789.5422459,
+        "completed_epoch_seconds": 1797055812.5096362,
+        "script": "global-control-api.py",
+        "status": "passed",
+        "exit_code": 0,
+        "seconds_with_startup": 22.753,
+        "script_sha256": "078eb97779679e29222b5df87a902e3e2c6918cecfd1f01c7708013093299281",
+        "request_seconds": {
+          "campaign_launch": [
+            0.791,
+            0.715,
+            0.455,
+            0.739,
+            0.441,
+            0.448,
+            1.146,
+            1.29,
+            3.182,
+            0.191,
+            0.236,
+            0.834
+          ],
+          "canvas_launch": [
+            2.021,
+            2.184,
+            1.368
+          ],
+          "worker": [
+            5.034
+          ]
+        },
+        "assertions": "stable global membership; Campaign/Canvas holdout; any-tag exemption; active-tag picker; estimates; subscription safety; new users; API exception; pending sends; CSV; lifecycle; concurrency"
+      },
+      {
+        "attempt": 2,
+        "build_id": "pyXZ6ZkRT8UUFabW6mg6h",
+        "initial_users": 1000,
+        "additional_users": 100,
+        "started_epoch_seconds": 1797055812.510589,
+        "completed_epoch_seconds": 1797055835.111014,
+        "script": "global-control-api.py",
+        "status": "passed",
+        "exit_code": 0,
+        "seconds_with_startup": 22.422,
+        "script_sha256": "078eb97779679e29222b5df87a902e3e2c6918cecfd1f01c7708013093299281",
+        "request_seconds": {
+          "campaign_launch": [
+            0.676,
+            0.666,
+            0.374,
+            0.733,
+            0.562,
+            0.449,
+            1.144,
+            1.334,
+            3.142,
+            0.212,
+            0.247,
+            0.828
+          ],
+          "canvas_launch": [
+            1.825,
+            2.189,
+            1.44
+          ],
+          "worker": [
+            5.045
+          ]
+        },
+        "assertions": "stable global membership; Campaign/Canvas holdout; any-tag exemption; active-tag picker; estimates; subscription safety; new users; API exception; pending sends; CSV; lifecycle; concurrency"
+      },
+      {
+        "attempt": 3,
+        "build_id": "pyXZ6ZkRT8UUFabW6mg6h",
+        "initial_users": 1000,
+        "additional_users": 100,
+        "started_epoch_seconds": 1797055835.111861,
+        "completed_epoch_seconds": 1797055858.3872168,
+        "script": "global-control-api.py",
+        "status": "passed",
+        "exit_code": 0,
+        "seconds_with_startup": 23.085,
+        "script_sha256": "078eb97779679e29222b5df87a902e3e2c6918cecfd1f01c7708013093299281",
+        "request_seconds": {
+          "campaign_launch": [
+            0.688,
+            0.631,
+            0.376,
+            0.75,
+            0.439,
+            0.464,
+            1.196,
+            1.417,
+            3.639,
+            0.214,
+            0.234,
+            0.788
+          ],
+          "canvas_launch": [
+            1.792,
+            2.15,
+            1.4
+          ],
+          "worker": [
+            5.343
+          ]
+        },
+        "assertions": "stable global membership; Campaign/Canvas holdout; any-tag exemption; active-tag picker; estimates; subscription safety; new users; API exception; pending sends; CSV; lifecycle; concurrency"
+      }
+    ],
+    "mean_seconds": 22.753
+  },
+  "real_environment": {
+    "status": "not run",
+    "checklist": "environment-checklist.md",
+    "channels": 8,
+    "account_cases": 6,
+    "runtime_cases": 3,
+    "production_legacy_unknown_count": null
+  }
+}

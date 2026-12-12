@@ -25,11 +25,15 @@ test('frequency reservations recover when the first enclosing Canvas transaction
 });
 
 test('resource writes reject more than the workspace rule allowance',()=>{
- assert.throws(()=>settings('over-limit',Array.from({length:11},(_,i)=>rule('r'+i))),/10|limit|rules/i);
+ assert.equal(settings('at-limit',Array.from({length:15},(_,i)=>rule('r'+i))).data.rules.length,15);
+ assert.throws(()=>settings('over-limit',Array.from({length:16},(_,i)=>rule('r'+i))),/15|limit|rules/i);
+ const {id:legacy}=store.createResource({type:'workspaces',name:'Legacy limit',data:{frequencyCappingRuleLimit:10}});
+ assert.equal(settings(legacy,Array.from({length:10},(_,i)=>rule('r'+i))).data.rules.length,10);
+ assert.throws(()=>store.saveFrequencyCapping({enabled:true,rules:Array.from({length:11},(_,i)=>rule('rule'+i))},store.getFrequencyCappingSnapshot(legacy).updatedAt,legacy),/10|limit|rules/i);
  assert.equal(store.listResources('frequency-capping-rules').filter(r=>r.data.workspaceId==='over-limit').length,0);
 });
 test('direct resource writes reject unsupported channels, fractions and windows over 30 days',()=>{
- for(const patch of [{type:'iam'},{messages:1.5},{messages:0},{seconds:0},{seconds:31*86400}])assert.throws(()=>settings('invalid-rules',[rule('invalid',patch)]));
+ for(const patch of [{type:'iam'},{messages:1.5},{messages:0},{messages:101},{seconds:0},{seconds:31*86400}])assert.throws(()=>settings('invalid-rules',[rule('invalid',patch)]));
 });
 test('per-workspace settings persist revisions and reject stale writes',()=>{
  const first=store.getFrequencyCappingSnapshot('versioned');

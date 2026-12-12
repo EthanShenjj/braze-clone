@@ -66,6 +66,8 @@ test('tag receipt rules query actual Campaign and Canvas message events while ex
   event('tag_canvas_receipt',canvas.id,'delivered','2026-02-02T12:00:00Z',{canvasRunId:'real_run',nodeId:'message'});
   event('tag_opened',source.id,'opened','2026-02-03T12:00:00Z',{},'email');
   event('tag_clicked',canvas.id,'clicked','2026-02-04T12:00:00Z',{},'iam');
+  event('tag_clicked_kakao',source.id,'clicked','2026-02-04T12:00:00Z',{},'kakao');
+  event('tag_clicked_kakao_legacy',canvas.id,'clicked','2026-02-04T12:00:00Z',{},'kakaotalk');
   event('tag_test_receipt',source.id,'delivered','2026-03-01T12:00:00Z',{test:true});
   event('tag_nested_test_receipt',canvas.id,'delivered','2026-03-02T12:00:00Z',{attributes:{test:true}});
   event('tag_simulated_receipt',source.id,'delivered','2026-03-03T12:00:00Z',{simulated:true});
@@ -84,6 +86,9 @@ test('tag receipt rules query actual Campaign and Canvas message events while ex
  assert.equal(store.estimateConfiguredAudience(taggedDraft(userId,delivered,'2')).matching,1);
  const openedEmail=taggedDraft(userId,engaged,'1');openedEmail.config.audienceGroups[1].rules[0].tagInteraction='opened_email';
  assert.equal(store.estimateConfiguredAudience(openedEmail).matching,1);
+ const clickedKakao=taggedDraft(userId,engaged,'2');
+ clickedKakao.config.audienceGroups[1].rules[0].tagInteraction='clicked_kakaotalk_link';
+ assert.equal(store.estimateConfiguredAudience(clickedKakao).matching,1);
  assert.equal(store.estimateConfiguredAudience(taggedDraft(userId,last,'2026-02-02')).matching,1);
  assert.equal(store.estimateConfiguredAudience(taggedDraft(userId,last,'2026-03-01','greater_than')).matching,0);
  assert.equal(store.estimateConfiguredAudience(taggedDraft(userId,`receipt_tag_count:delivered:${segmentTag.id}`,'0')).matching,1);

@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import sqlite3
 from uuid import uuid4
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -33,7 +34,11 @@ for patch in [{'config':{**config,'subscriptionGroupId':'sg_sms_alerts'}},{'vari
 for update in [{'templateId':'unknown'},{'variables':[]},{'mode':'response','responseLayout':'text','responseBody':'Hello','conversationWindowOpen':False},{'mode':'response','responseLayout':'quick_reply','responseBody':'Hello','conversationWindowOpen':True,'quickReplies':['A','A']}]:
     bad = {**config,'whatsappVariants':[{**variant,**update}]}
     status, result = req('/api/whatsapp/test', {**payload,'config':bad})
-    assert status == 400, (update,status,result)
+    if update.get('responseLayout') == 'text':
+        assert status == 200 and result['capability']['delivered'] is False, result
+        assert all(row['conversationEligibility']['eligible'] is False for row in result['tests'])
+    else:
+        assert status == 400, (update,status,result)
 status, result = req(f'/api/campaigns/{cid}/test', {'recipient':'user_1'})
 assert status == 200 and result['tests'][0]['message'], result
 _, canvas = req('/api/canvases', {'name':'WhatsApp API ' + uuid4().hex[:8]})
@@ -43,8 +48,16 @@ assert status == 200, result
 # An expired/closed reply cannot be launched from a saved Canvas either.
 graph = {'nodes':[{'id':'entry','kind':'entry','label':'Entry','x':0,'y':0},{'id':'wa_step','kind':'message','label':'WhatsApp','x':200,'y':200,'config':{**config,'channel':'whatsapp','message':'Hi','whatsappVariants':[{**variant,'mode':'response','responseLayout':'text','responseBody':'Hi','conversationWindowOpen':False}]}}], 'edges':[['entry','wa_step']]}
 assert req(f'/api/canvases/{canvas_id}/graph', {'graph':graph}, 'PUT')[0] == 200
+wizard=req(f'/api/canvases/{canvas_id}')[1]['canvas']['wizard']
+wizard['entry']['timing']='immediate'
+wizard['audience']['filters']=[{'id':'reply','field':'id','operator':'equals','value':'user_1'}]
+assert req(f'/api/canvases/{canvas_id}', {'wizard':wizard}, 'PATCH')[0]==200
 status, result = req(f'/api/canvases/{canvas_id}/launch', {}, 'POST')
-assert status == 422 and '24-hour' in result['error'], result
+assert status==201 and result['entered']==1 and result['messages']==0,result
+database=os.environ['BRAZE_DATABASE_PATH']
+with sqlite3.connect(database) as db:
+    rows=db.execute("SELECT event_type,data_json FROM message_events WHERE campaign_id=? AND user_id='user_1' AND channel='whatsapp' AND event_type NOT LIKE 'test_%'",(canvas_id,)).fetchall()
+assert len(rows)==1 and rows[0][0]=='failed' and 'inbound WhatsApp' in rows[0][1],rows
 req(f'/api/canvases/{canvas_id}', {'status':'Archived'}, 'PATCH')
 req(f'/api/campaigns/{cid}', None, 'DELETE')
 print('PASS: WhatsApp recipient rendering, overrides, variants, subscription-group validation, campaign and Canvas test routes, and closed-window launch rejection')

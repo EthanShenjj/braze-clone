@@ -1,3 +1,4 @@
+import { campaignOptimizationEnabled } from "./campaign-optimization.ts";
 import type { MessageDraft } from './campaign-shared.ts';
 
 export type CampaignListItem = MessageDraft & { id: string; name: string; status: string; schedule: string; sent: number; edited: string };
@@ -74,7 +75,7 @@ export function filterCampaigns<T extends CampaignListItem>(campaigns: T[], filt
     if (filters.editedBy && config.lastEditedBy !== filters.editedBy) return false;
     if (filters.entrySchedule && campaignEntrySchedule(campaign) !== filters.entrySchedule) return false;
     if (filters.expired && Boolean(config.interactionDataExpired) !== (filters.expired === 'yes')) return false;
-    if (filters.optimize && Boolean(config.optimizeWithBrazeAI ?? config.brazeAIOptimization) !== (filters.optimize === 'yes')) return false;
+    if (filters.optimize && Boolean(campaignOptimizationEnabled(campaign) || (config.optimizeWithBrazeAI ?? config.brazeAIOptimization)) !== (filters.optimize === 'yes')) return false;
     if (filters.complexity) {
       const groups = Array.isArray(config.audienceGroups) ? config.audienceGroups as Array<{rules?:unknown[]}> : [];
       const complexity = Number(config.targetingComplexity ?? groups.reduce((total,group) => total + (group.rules?.length ?? 0),0));

@@ -11,6 +11,8 @@ import { requestAppNavigation } from "@/lib/unsaved-navigation";
 import CanvasWizard from "./canvas-wizard";
 import CanvasListHelp from "./canvas-list-help";
 import CanvasBrowserImport from './canvas-browser-import';
+import BulkTagModeSelect from "./bulk-tag-mode";
+import type { BulkTagMode } from "@/lib/tag-model";
 import TagPicker from "./tag-picker";
 import { resolveBrowserTags, subscribeTagChanges } from "@/lib/tag-client";
 import styles from "./canvas-workspace.module.css";
@@ -59,6 +61,7 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
   const [description, setDescription] = useState("");
   const [detailTags, setDetailTags] = useState<string[]>([]);
   const [bulkTags, setBulkTags] = useState<string[]>([]);
+  const [bulkMode,setBulkMode]=useState<BulkTagMode>("add");
   const [selected, setSelected] = useState<string[]>([]);
   const [sort, setSort] = useState<"name" | "updatedAt">("updatedAt");
   const [direction, setDirection] = useState<-1 | 1>(-1);
@@ -168,15 +171,15 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
   };
   const toggleAlerts = (item: CanvasRecord) => void runAction(async () => { if (getBrowserCanvas(item.id, workspaceId)) patchBrowserCanvas(item.id, { alertsConfigured: !item.alertsConfigured }, workspaceId); else await request(`/api/canvases/${item.id}`, "PATCH", { alertsConfigured: !item.alertsConfigured }); notify(item.alertsConfigured ? "Canvas alert flag removed." : "Canvas alert flag configured."); });
   const openBulkTags = () => {
-    setBulkTags([...new Set(items.filter(item => selected.includes(item.id)).flatMap(item => item.tags))]);
+    setBulkTags([]);setBulkMode("add");
     setMenu(menu === "bulkTags" ? null : "bulkTags");
   };
   const applyBulkTags = () => void runAction(async () => {
     const tags = await resolveBrowserTags(bulkTags, workspaceId);
     const browserIds = selected.filter(id => Boolean(getBrowserCanvas(id, workspaceId)));
     const serverIds = selected.filter(id => !browserIds.includes(id));
-    if (serverIds.length) await request("/api/tags/resources", "POST", { resourceType: "canvas", ids: serverIds, tags, workspaceId });
-    if (browserIds.length) tagBrowserCanvases(browserIds, tags, workspaceId);
+    if (serverIds.length) await request("/api/tags/resources", "POST", { resourceType: "canvas", ids: serverIds, tags, workspaceId, mode:bulkMode });
+    if (browserIds.length) tagBrowserCanvases(browserIds, tags, workspaceId, bulkMode);
     notify("Canvas tags updated.");
   });
 
@@ -190,7 +193,7 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
   return <section className={styles.page} ref={listRoot}>
     {!browserCanvasMode&&<CanvasBrowserImport workspaceId={workspaceId} onImported={()=>void refresh()}/>}
     <div className={styles.heading}><div><h1>Canvas <span className={styles.access}>Limited access</span></h1><p>Design and launch customer journeys with Canvas. Drag, drop, and connect messaging across channels to create seamless, automated experiences.</p>{browserCanvasMode && <p className={styles.storageNotice}>Demo drafts are saved in this browser only; they are not shared across devices.</p>}</div><div className={styles.headingActions}><CanvasListHelp onTour={()=>setModal("tour")}/><div className={styles.anchor} data-canvas-menu><button className={styles.primary} onClick={() => setMenu(menu === "create" ? null : "create")}>Create Canvas <ChevronDown size={16}/></button>{menu === "create" && <div className={styles.popover}><button disabled={busy} onClick={() => createCanvas()}><Plus size={16}/> Start a New Canvas</button><button onClick={() => { setModal("templates"); setMenu(null); }}><LayoutPanelLeft size={16}/> Use a Canvas Template</button></div>}</div></div></div>
-    <div className={styles.toolbar}>{selected.length > 0 ? <div className={styles.bulk}><button className={styles.selectedCount} onClick={() => { setSelected([]); setMenu(null); }}>{selected.length} Selected <X size={14}/></button><button className={styles.outline} onClick={() => archive(selected)} disabled={busy}><Archive size={16}/> Archive</button><div className={styles.anchor} data-canvas-menu><button className={styles.outline} onClick={openBulkTags} disabled={busy} aria-expanded={menu === "bulkTags"}><Tag size={16}/> Tag as <ChevronDown size={15}/></button>{menu === "bulkTags" && <div className={`${styles.popover} ${styles.bulkTagPopover}`}><TagPicker value={bulkTags} onChange={setBulkTags} locale={locale} context="bulk" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Add Tag"/><div className={styles.bulkTagActions}><button className={styles.primary} disabled={busy} onClick={applyBulkTags}>{busy ? "Applying…" : "Apply tags"}</button></div></div>}</div></div> : <><div className={styles.statusFilter}><span>Status</span><TagSingleSelect label="Status" value={status} change={setStatus} options={canvasStatuses.map(value=>({id:value==='All Statuses'?'All':value,label:value}))}/></div><div className={styles.tagFilter}><span>Tags</span><TagPicker value={selectedTags} onChange={setSelectedTags} locale={locale} context="filter" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Tags" placeholder="All Tags" showSelected={false} allowCreate={false} candidateNames={tagCandidates}/></div><div className={styles.anchor} data-canvas-menu><button className={styles.outline} aria-expanded={menu === "filters"} onClick={() => setMenu(menu === "filters" ? null : "filters")}><Filter size={17}/> Filters {activeFilterCount || ""}</button>{menu === "filters" && <div className={`${styles.popover} ${styles.filterPopover}`}>
+    <div className={styles.toolbar}>{selected.length > 0 ? <div className={styles.bulk}><button className={styles.selectedCount} onClick={() => { setSelected([]); setMenu(null); }}>{selected.length} Selected <X size={14}/></button><button className={styles.outline} onClick={() => archive(selected)} disabled={busy}><Archive size={16}/> Archive</button><div className={styles.anchor} data-canvas-menu><button className={styles.outline} onClick={openBulkTags} disabled={busy} aria-expanded={menu === "bulkTags"}><Tag size={16}/> Tag as <ChevronDown size={15}/></button>{menu === "bulkTags" && <div className={`${styles.popover} ${styles.bulkTagPopover}`}><BulkTagModeSelect value={bulkMode} count={selected.length} change={mode=>{setBulkMode(mode);setBulkTags([]);}}/><TagPicker value={bulkTags} onChange={setBulkTags} locale={locale} allowCreate={bulkMode!=="remove"} context="bulk" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Add Tag"/><div className={styles.bulkTagActions}><button className={styles.primary} disabled={busy||(!bulkTags.length&&bulkMode!=="replace")} onClick={applyBulkTags}>{busy ? "Applying…" : "Apply tags"}</button></div></div>}</div></div> : <><div className={styles.statusFilter}><span>Status</span><TagSingleSelect label="Status" value={status} change={setStatus} options={canvasStatuses.map(value=>({id:value==='All Statuses'?'All':value,label:value}))}/></div><div className={styles.tagFilter}><span>Tags</span><TagPicker value={selectedTags} onChange={setSelectedTags} locale={locale} context="filter" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Tags" placeholder="All Tags" showSelected={false} allowCreate={false} candidateNames={tagCandidates}/></div><div className={styles.anchor} data-canvas-menu><button className={styles.outline} aria-expanded={menu === "filters"} onClick={() => setMenu(menu === "filters" ? null : "filters")}><Filter size={17}/> Filters {activeFilterCount || ""}</button>{menu === "filters" && <div className={`${styles.popover} ${styles.filterPopover}`}>
 <label>Canvas experience<TagSingleSelect label="Canvas experience" value={filters.experience} change={value=>changeFilters({experience:value})} options={unique('experience').map(value=>({id:value,label:value}))}/></label>
 <label>Created by<TagSingleSelect label="Created by" searchable value={filters.createdBy} change={value=>changeFilters({createdBy:value})} options={unique('createdBy').map(value=>({id:value,label:value}))}/></label>
 <label>Last edited by<TagSingleSelect label="Last edited by" searchable value={filters.lastEditedBy} change={value=>changeFilters({lastEditedBy:value})} options={unique('lastEditedBy').map(value=>({id:value,label:value}))}/></label>

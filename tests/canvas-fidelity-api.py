@@ -1,5 +1,6 @@
 """Canvas fidelity acceptance against an isolated localhost production server."""
 import json,os,uuid
+from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 base=os.environ.get('BASE_URL','http://127.0.0.1:3220')
@@ -92,6 +93,7 @@ if database:
     assert database.startswith('/private/tmp/') and 'canvas-fidelity' in database
     db=sqlite3.connect(database)
     def clock(value):
+        Path(os.environ['AUDIT_CLOCK_FILE']).write_text(value)
         db.execute("INSERT INTO demo_state VALUES ('simulated_time',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(value,));db.commit()
     clock('2026-12-01T12:00:00.000Z')
     context_graph={'nodes':[node('entry','entry'),context,node('delay','delay',{'delayMode':'duration','delayValue':1,'delayUnit':'Hours','personalizeDelay':True,'delayExpression':'{{canvas_context.score}}'}),node('finish','update',{'updateMode':'ui','updates':[{'id':'u','attribute':'resumed_context','action':'update','value':'true'}]})],'edges':[['entry','context'],['context','delay'],['delay','finish']]}
@@ -115,8 +117,8 @@ if database:
     api('/api/users','POST',{'rows':rate_users})
     rate_graph=json.loads(json.dumps(message_graph));rate_graph['nodes'].append(node('second','message',{'channel':'push','message':'Second push'}));rate_graph['edges'].append(['message','second'])
     rate_id,rate_run=run_graph('rate delivery',rate_graph,{'rateEnabled':True,'rateMode':'shared','ratePerMinute':10},[row['id'] for row in rate_users])
-    assert rate_run['messages']==10 and rate_run['completed']==5,rate_run
-    api('/api/demo','POST',{'action':'advance'})
-    assert api('/api/canvases/'+rate_id)['runs'][0]['messages']==12
+    assert rate_run['messages']==12 and rate_run['completed']==6,rate_run
+    events=dict(db.execute("SELECT event_type,count(*) FROM message_events WHERE campaign_id=? GROUP BY event_type",(rate_id,)))
+    assert events=={'prepared':12},events
     db.close()
-print('Canvas extended acceptance passed: versions and conflict/scope guards, workspace quiet hours, explicit ranked path bindings, Experiment allocation, persisted Context and personalized delay resume, quiet-hour defer/abort, and real per-minute rate queues.')
+print('Canvas extended acceptance passed: versions and conflict/scope guards, workspace quiet hours, explicit ranked path bindings, Experiment allocation, persisted Context and personalized delay resume, quiet-hour defer/abort, and rate-enabled preparation without consuming live send capacity.')

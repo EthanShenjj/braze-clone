@@ -30,10 +30,12 @@
     "test:decisioning": "node --experimental-transform-types --test tests/decisioning-*.test.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1186.0",
     "@types/node": "^22.10.2",
     "@types/react": "^19.0.2",
     "@types/react-dom": "^19.0.2",
     "@types/sanitize-html": "^2.16.2",
+    "avsc": "5.7.9",
     "grapesjs": "^0.23.6",
     "grapesjs-mjml": "^1.0.8",
     "juice": "^12.2.0",

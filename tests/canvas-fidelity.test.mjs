@@ -32,7 +32,7 @@ test('user update UI and Braze attributes JSON apply changes without replacing u
 test('audience groups and experimental paths retain their independent configurations',()=>{
  const paths=canvasStepDefaults('experiment_paths');assert.deepEqual(canvasStepIssues(node('experiment_paths',paths)),[]);assert.equal(canvasMaxRoutes(node('experiment_paths',paths)),2);
  paths.paths[0].weight=70;assert.match(canvasStepIssues(node('experiment_paths',paths)).join(' '),/100%/);
- assert.equal(new Set(canvasActionTriggers.map(row=>row.type)).size,21);assert.ok(canvasActionTriggers.some(row=>row.type==='Interact With Step'));
+ assert.equal(new Set(canvasActionTriggers.map(row=>row.type)).size,22);assert.ok(canvasActionTriggers.some(row=>row.type==='Make a Purchase'));assert.ok(canvasActionTriggers.some(row=>row.type==='Interact With Step'));
 });
 test('Context variables require complete typed values and unique names',()=>{
  assert.ok(canvasStepIssues(node('context',canvasStepDefaults('context'))).length);
@@ -57,7 +57,7 @@ test('named branch routes can merge and deleting their destination preserves var
  graph=connectCanvasRoute(graph,'branch','update',1);graph=connectCanvasRoute(graph,'branch','update',0);
  assert.deepEqual(graph.nodes[1].config.branchTargets,{yes:'update',no:'update'});assert.deepEqual(validateCanvasGraph(graph),[]);
  graph=removeCanvasStep(graph,'update');assert.deepEqual(graph.variants,[{id:'v',name:'Variant 1',weight:100}]);assert.deepEqual(graph.nodes[1].config.branchTargets,{});assert.equal(graph.edges.length,1);
- assert.match(validateCanvasGraph(graph).join(' '),/two routes/);
+ assert.doesNotMatch(validateCanvasGraph(graph).join(' '),/two routes/);
 });
 test('path connection IDs survive rank changes and target deletion',()=>{
  let graph={nodes:[{...node('audience_paths',canvasStepDefaults('audience_paths')),id:'paths'},{...node('update'),id:'one'},{...node('update'),id:'two'}],edges:[]};

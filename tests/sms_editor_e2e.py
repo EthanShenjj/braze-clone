@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 BASE_URL = os.environ.get("BASE_URL", "http://127.0.0.1:3000")
@@ -27,27 +27,31 @@ def main() -> None:
         composer = page.get_by_label("SMS/MMS/RCS Composer")
         composer.get_by_role("heading", name="SMS/MMS/RCS Composer").wait_for()
         assert composer.get_by_text("Early Access", exact=True).is_visible()
-        assert composer.get_by_label("Subscription Group").input_value() == "sg_sms_alerts"
+        assert composer.get_by_role("combobox", name="Subscription Group", exact=True).input_value() == "SMS alerts"
 
         message = composer.get_by_label("Message")
         original = message.input_value()
         composer.get_by_role("button", name="Add Liquid").click()
-        composer.get_by_role("button", name="{{${city}}}").click()
-        assert message.input_value() == f"{original} {{{{${{city}}}}}}"
+        dialog=page.get_by_role("dialog",name="Add Personalization",exact=True)
+        dialog.get_by_role("combobox",name="Attribute",exact=True).fill("city")
+        dialog.get_by_role("option",name="city",exact=True).click()
+        expect(dialog.get_by_label("Liquid Snippet",exact=True)).to_have_value("{{${city}}}")
+        dialog.get_by_role("button",name="Insert",exact=True).click()
+        assert "{{${city}}}" in message.input_value() and original in message.input_value()
 
         composer.get_by_role("button", name="Add variant").click()
-        assert composer.get_by_role("tab", name="Variant 2").is_visible()
+        assert composer.get_by_role("tab", name="Variant 2", exact=True).is_visible()
         message.fill("Second variant")
 
-        composer.get_by_role("button", name="Contact Card Generator").click()
-        composer.get_by_label("Organization").fill("ThinkingData")
-        assert composer.get_by_label("Organization").input_value() == "ThinkingData"
-
-        composer.get_by_role("button", name="Test", exact=True).click()
-        send_test = composer.get_by_role("button", name="Send test")
-        assert send_test.is_disabled()
-        composer.get_by_label("Phone number").fill("+1 555 000 0000")
-        assert send_test.is_enabled()
+        composer.get_by_role("tab", name="Contact Card Generator", exact=True).click()
+        expect(composer.get_by_text("Creating and sending a Contact Card requires MMS")).to_be_visible()
+        composer.get_by_role("tab", name="Test", exact=True).click()
+        composer.get_by_role("textbox", name="Add individual users", exact=True).fill("+12025550184")
+        with page.expect_response(lambda r: r.url.endswith("/api/sms/test") and r.request.method=="POST") as result:
+            composer.get_by_role("button", name="Send Test", exact=True).click()
+        assert result.value.ok,result.value.text()
+        test=result.value.json()["tests"][0]
+        assert not test["delivery"]["delivered"] and "Second variant" in test["message"],test
 
         page.screenshot(path=str(ARTIFACTS / "sms-compose.png"), full_page=True)
         browser.close()
