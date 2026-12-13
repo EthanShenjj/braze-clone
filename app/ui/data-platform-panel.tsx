@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Download, Plus, RefreshCw } from "lucide-react";
 import type { DataPlatformConfig, DataPlatformKind } from "@/lib/data-platform/model";
 import type { QueryResults } from "@/lib/data-platform/service";
-import { Badge, Card, Empty, FormField, Notice, requestJson, styles } from "./workspace-kit";
+import { Badge, Card, Empty, FormField, Modal, Notice, requestJson, styles } from "./workspace-kit";
 import { WorkspaceFeatureSignIn } from "./workspace-feature-sign-in";
 
 type Job = {
@@ -216,14 +216,46 @@ function DataWorkspace({ workspaceId, kind, create }: {workspaceId: string; kind
     </>;
   }
 
+  const extensionEditor=kind === "extension" && Boolean(snapshot) && editing !== null;
+  const closeEditor=()=>{if(!pending){setEditing(null);setMembership(undefined);}};
+  const membershipSummary=membership && <Notice>
+        Current {membership.current.toLocaleString()} · Add {membership.added.toLocaleString()}
+        {membership.removed !== null && ` · Remove ${membership.removed.toLocaleString()}`}
+        {membership.projected !== null && ` · Estimated ${membership.projected.toLocaleString()} members`}
+        {membership.more && ` · First ${membership.rows.toLocaleString()} changes only. More rows are available.`}
+      </Notice>;
+  const configurationForm=snapshot && editing !== null && (
+    <form className={styles.form} onSubmit={event => sendForm("save", event)}>
+        {kind !== "extension" && <div className={styles.cardHeading}><h3>{job ? job.name : kind === "query" ? "New query" : "New configuration"}</h3>
+          <button type="button" className="secondary small" onClick={() => setEditing(null)}>Close</button>
+        </div>}
+        <FormField label="Name"><input value={form.name} onChange={event => change("name", event.target.value)} required maxLength={200}/></FormField>
+        <ConfigurationFields kind={kind} form={form} change={change} snapshot={snapshot}/>
+        {kind !== "query" && <div className={styles.grid}>
+          <FormField label="Schedule"><select value={form.intervalMinutes} onChange={event => change("intervalMinutes", Number(event.target.value))}>
+            <option value={0}>On demand</option><option value={15}>Every 15 minutes</option><option value={60}>Hourly</option><option value={1440}>Daily</option>
+          </select></FormField>
+          {form.intervalMinutes > 0 && <label><input type="checkbox" checked={form.active} onChange={event => change("active", event.target.checked)}/> Enable scheduled runs</label>}
+        </div>}
+        <div className={styles.rowActions}>
+          {mayWrite && <button className="primary" disabled={pending} type="submit">Save configuration</button>}
+          <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("test")}>Test configuration</button>
+          {kind === "extension" && mayWrite && <button className="secondary" disabled={pending || !snapshot.configured} type="button" onClick={() => sendForm("preview")}>Preview membership</button>}
+          {kind === "query" && <>
+            <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("preview")}>Preview 50 rows</button>
+            <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("execute")}>Run query</button>
+          </>}
+        </div>
+      </form>
+  );
   return <Card title={info.title} actions={<div className={styles.rowActions}>
     <button type="button" className="secondary small" aria-label={`Refresh ${info.title}`} onClick={() => void reload()}><RefreshCw size={15}/></button>
     {(mayWrite || kind === "query" && snapshot) && kind !== "extension" && <button className="primary small" onClick={() => open()}><Plus size={15}/> {kind === "query" ? "New query" : "Add configuration"}</button>}
   </div>}>
     <div className={styles.form}>
       <p>{info.description}</p>
-      {error && <Notice error>{error}</Notice>}
-      {message && <Notice>{message}</Notice>}
+      {!extensionEditor && error && <Notice error>{error}</Notice>}
+      {!extensionEditor && message && <Notice>{message}</Notice>}
       {!snapshot && !error && <Empty>Loading warehouse configuration…</Empty>}
       {snapshot && !snapshot.configured && <Notice>{info.issue} Ask your workspace administrator to configure it on the server.</Notice>}
       {snapshot && snapshot.data.length > 0 && <div className={styles.tableWrap}><table>
@@ -244,34 +276,15 @@ function DataWorkspace({ workspaceId, kind, create }: {workspaceId: string; kind
       </table></div>}
       {create&&!mayWrite&&snapshot&&<Notice>Data edit permission is required to configure SQL extensions.</Notice>}
       {snapshot && !snapshot.data.length && editing === null && <Empty>{kind === "query" ? "No saved warehouse queries." : "No configurations yet."}</Empty>}
-      {snapshot && editing !== null && <form className={styles.form} onSubmit={event => sendForm("save", event)}>
-        <div className={styles.cardHeading}><h3>{job ? job.name : kind === "query" ? "New query" : "New configuration"}</h3>
-          <button type="button" className="secondary small" onClick={() => setEditing(null)}>Close</button>
-        </div>
-        <FormField label="Name"><input value={form.name} onChange={event => change("name", event.target.value)} required maxLength={200}/></FormField>
-        <ConfigurationFields kind={kind} form={form} change={change} snapshot={snapshot}/>
-        {kind !== "query" && <div className={styles.grid}>
-          <FormField label="Schedule"><select value={form.intervalMinutes} onChange={event => change("intervalMinutes", Number(event.target.value))}>
-            <option value={0}>On demand</option><option value={15}>Every 15 minutes</option><option value={60}>Hourly</option><option value={1440}>Daily</option>
-          </select></FormField>
-          {form.intervalMinutes > 0 && <label><input type="checkbox" checked={form.active} onChange={event => change("active", event.target.checked)}/> Enable scheduled runs</label>}
-        </div>}
-        <div className={styles.rowActions}>
-          {mayWrite && <button className="primary" disabled={pending} type="submit">Save configuration</button>}
-          <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("test")}>Test configuration</button>
-          {kind === "extension" && mayWrite && <button className="secondary" disabled={pending || !snapshot.configured} type="button" onClick={() => sendForm("preview")}>Preview membership</button>}
-          {kind === "query" && <>
-            <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("preview")}>Preview 50 rows</button>
-            <button className="secondary" disabled={pending} type="button" onClick={() => sendForm("execute")}>Run query</button>
-          </>}
-        </div>
-      </form>}
-      {membership && <Notice>
-        Current {membership.current.toLocaleString()} · Add {membership.added.toLocaleString()}
-        {membership.removed !== null && ` · Remove ${membership.removed.toLocaleString()}`}
-        {membership.projected !== null && ` · Estimated ${membership.projected.toLocaleString()} members`}
-        {membership.more && ` · First ${membership.rows.toLocaleString()} changes only. More rows are available.`}
-      </Notice>}
+      {extensionEditor ?
+        <Modal title={job ? job.name : form.mode === "full" ? "New SQL full refresh extension" : "New SQL incremental refresh extension"}
+          onClose={closeEditor}>
+          {error && <Notice error>{error}</Notice>}
+          {message && <Notice>{message}</Notice>}
+          {!snapshot?.configured && <Notice>{info.issue}</Notice>}
+          {configurationForm}
+          {membershipSummary}
+        </Modal> : <>{configurationForm}{membershipSummary}</>}
       {result && <><div className={styles.cardHeading}><h3>{result.data.rows.length.toLocaleString()} result rows</h3>
         {result.runId && <a className="secondary small" href={href({ runId: result.runId, format: "csv" })}><Download size={15}/> Download CSV</a>}
       </div>

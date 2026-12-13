@@ -15,7 +15,7 @@ export default function CampaignTriggerPicker({value,onChange,label='Select Trig
  return <div ref={root} className={styles.triggerCombobox}>{label!=='Select Trigger'&&<label htmlFor={id}>{label}</label>}<div className={styles.triggerComboboxInput}>
  <input ref={input} id={id} role="combobox" aria-label={label} aria-expanded={open} aria-controls={`${id}-listbox`} aria-autocomplete="list" aria-activedescendant={open&&options[active]?`${id}-option-${active}`:undefined} placeholder={value||'Select Trigger'} value={open?query:value} onClick={()=>{if(!open)show();}} onChange={event=>{if(!open)show();setQuery(event.target.value);setActive(0);}} onKeyDown={event=>{
   if(event.key==='Escape'){event.preventDefault();event.stopPropagation();setOpen(false);setQuery('');}
-  else if(event.key==='Tab'){setOpen(false);setQuery('');}
+  else if(event.key==='Tab'&&open){if(!event.shiftKey&&options[active])choose(options[active].type);else{setOpen(false);setQuery('');}}
   else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();if(!open)show();else setActive(index=>options.length?(index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length:0);}
   else if(open&&event.key==='Home'){event.preventDefault();setActive(0);}
   else if(open&&event.key==='End'){event.preventDefault();setActive(Math.max(0,options.length-1));}

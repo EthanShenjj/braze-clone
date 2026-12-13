@@ -97,7 +97,7 @@ export default function CanvasChannelEditor({node,canvasId,locale,workspaceId,co
   change({subject:before.subject,body:before.body,config:{emailEditorMode:before.config?.emailEditorMode}});
   setEmailUndo(undefined);
  }}>Undo applied email</button>}</div>{(Boolean(draft.body)||Boolean(draft.config?.emailEditorMode))&&<><div className={styles.field}><span>Subject</span><input aria-label="Subject" value={draft.subject??''} onChange={event=>change({subject:event.target.value})}/></div><NativeMessagePreview draft={draft}/></>}
- </>:draft.channel==='webhook'?<WebhookEditor surface="canvas" draft={draft} update={change} openTest={openTest}/>:draft.channel==='iam'?<InAppCampaignCompose draft={campaign} update={change} saveCampaign={save}/>:<CampaignMessageEditor draft={draft} update={change} openTest={openTest} smsContext={{kind:'canvas',ownerId:canvasId,nodeId:node.id,workspaceId}}/>}</>}
+ </>:draft.channel==='webhook'?<WebhookEditor surface="canvas" ownerId={canvasId} nodeId={node.id} draft={draft} update={change} openTest={openTest}/>:draft.channel==='iam'?<InAppCampaignCompose draft={campaign} update={change} saveCampaign={save}/>:<CampaignMessageEditor draft={draft} update={change} openTest={openTest} smsContext={{kind:'canvas',ownerId:canvasId,nodeId:node.id,workspaceId}}/>}</>}
  </>}
  </div></main></section>
  {assist&&<CanvasAIAssist title="Create with Operator" context={aiContext} channel="email" operation="canvas-email" onClose={()=>setAssist(false)}>

@@ -369,6 +369,50 @@ test('Webhook access grants distinguish Manage App Group, scoped editors and vie
     const view=await (await readCanvas(request(canvasRoute,'GET','viewer'),canvasContext)).text();
     assert.match(view,/Hidden/);
     for(const value of [credential.id,'secret-query','private-service','secret-header','BRAZE_WEBHOOK_SECRET_FIXTURE'])assert.ok(!view.includes(value),value);
+    const binding = await import('../app/api/webhooks/credential-selection/route.ts');
+    const bindingUrl = '/api/webhooks/credential-selection?'+new URLSearchParams({workspaceId,surface:'canvas',ownerId:canvas.id,nodeId:'webhook',variantId:variant.id});
+    const selection = {variantId:variant.id,previousCredentialId:credential.id,credentialId:null};
+    assert.equal(binding.GET(request(bindingUrl,'GET','viewer')).status,403);
+    assert.equal(binding.GET(request(bindingUrl.replace(workspaceId,'foreign'),'GET','admin')).status,403);
+    assert.deepEqual(await binding.GET(request(bindingUrl,'GET','admin')).json(),{hostname:'',credentialId:credential.id});
+    assert.equal((await binding.PATCH(request(bindingUrl,'PATCH','admin',{...selection,headers:[]}))).status,400);
+    assert.equal((await binding.PATCH(request(bindingUrl,'PATCH','admin',{...selection,previousCredentialId:null}))).status,409);
+    assert.equal((await saveGraph(request(canvasRoute,'PUT','admin',data),canvasContext)).status,403);
+    assert.equal((await binding.PATCH(request(bindingUrl,'PATCH','admin',selection))).status,200);
+    const cleared=store.getCanvasWorkspace(canvas.id);
+    const savedNode=cleared.graph.nodes.find(row=>row.id==='webhook');
+    const savedVariant=savedNode.config.channelValues.webhookVariants[0];
+    assert.equal(savedVariant.credentialId,undefined);
+    assert.equal(savedVariant.url,secretUrl);
+    assert.equal(savedVariant.headers[0].value,'secret-header');
+    assert.equal((await binding.PATCH(request(bindingUrl,'PATCH','admin',{...selection,previousCredentialId:null,credentialId:credential.id}))).status,400);
+    savedVariant.url='https://127.0.0.1/private-service?token=secret-query';
+    const parallel=store.createCanvas({workspaceId,name:'Parallel credential test',graph:{
+      ...cleared.graph,nodes:cleared.graph.nodes.map(row=>row.id!=='webhook'?row:{
+        ...row,config:{channel:'push',message:'Unrelated push',additionalChannels:[savedNode.config]},
+      }),
+    }});
+    const parallelUrl=bindingUrl.replace(canvas.id,parallel.id);
+    const matching={...selection,previousCredentialId:null,credentialId:credential.id};
+    assert.equal((await binding.PATCH(request(parallelUrl,'PATCH','admin',matching))).status,200);
+    const parallelNode=store.getCanvasWorkspace(parallel.id).graph.nodes.find(row=>row.id==='webhook');
+    assert.equal(parallelNode.config.message,'Unrelated push');
+    assert.equal(parallelNode.config.additionalChannels[0].channelValues.webhookVariants[0].credentialId,credential.id);
+    const campaign=store.upsertCampaign({id:'credential-role-campaign',name:'Webhook campaign',channel:'webhook',config:{
+      workspaceId,channelValues:{webhookVariants:[savedVariant]},
+    }});
+    const template=store.createResource({type:'webhook-templates',name:'Webhook credential template',data:{workspaceId,variant:savedVariant}});
+    for(const [surface,ownerId,read] of [
+      ['campaign',campaign.id,()=>store.getCampaign(campaign.id).config.channelValues.webhookVariants[0]],
+      ['template',template.id,()=>store.getResource(template.id).data.variant],
+    ]){
+      const url='/api/webhooks/credential-selection?'+new URLSearchParams({workspaceId,surface,ownerId,variantId:variant.id});
+      const changed=await binding.PATCH(request(url,'PATCH','admin',matching));
+      assert.equal(changed.status,200);
+      assert.deepEqual(read(),{...savedVariant,credentialId:credential.id});
+      const response=await changed.text();
+      for(const secret of ['secret-header','secret-query','role-fixture-secret'])assert.ok(!response.includes(secret),secret);
+    }
     const adminTest=await canvasTest(request(canvasRoute,'POST','admin',{workspaceId,userId,at,sendMessages:true}),canvasContext);
     assert.equal(adminTest.status,403);
     const authorized=await signIn(request('/api/webhooks/access','POST',undefined,{token:tokens.canvasEditor}));

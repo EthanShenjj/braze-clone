@@ -8,7 +8,7 @@ import {
   type EngagementFilter, type EngagementScheduleInput,
 } from "./engagement-report-model";
 import { buildMessageReport, selectReportOwners } from "./message-report-store";
-import type { MessageReportSelection } from "./message-report-model";
+import { messageBuilderCsv, type MessageReportSelection } from "./message-report-model";
 import { savedWorkspaceAccess, workspaceOptimizationPaused } from "./workspace-feature-auth";
 import { engagementEvents, engagementOwners, ReportingError } from "./reporting-store";
 
@@ -239,7 +239,7 @@ async function attemptReportDelivery(db: ReturnType<typeof reportDatabase>, run:
       const period = scheduledEngagementPeriod(new Date(run.scheduled_at), config);
       const built = builder && access ? buildMessageReport(run.workspace_id, builder.config, period, access) : null;
       const { rows } = built ?? engagementReportPreview(run.workspace_id, period, config);
-      const content = Buffer.from(engagementCsv(period, rows), "utf8");
+      const content = Buffer.from(built?messageBuilderCsv(period,built.rows,built.metrics):engagementCsv(period, rows), "utf8");
       if (content.length > 5_000_000) return { status: "failed", detail: "CSV exceeds 5 MB. Reduce the report window or message selection." };
       body = JSON.stringify({
         from: provider.from, to: config.recipients, subject: `Engagement report: ${config.name}`,
@@ -251,7 +251,7 @@ async function attemptReportDelivery(db: ReturnType<typeof reportDatabase>, run:
         if (!base || !/^https?:\/\//i.test(base)) return {status:"failed", detail:"Configure the dashboard URL for report downloads."};
         const token = randomUUID();
         const snapshot = createResource({ type: "message-report-snapshots", name: config.name, data: {
-          workspaceId: run.workspace_id, owners: built.owners, period, rows, reportId: builder.reportId,
+          workspaceId:run.workspace_id,owners:built.owners,period,rows,metrics:built.metrics,dimension:builder.config.dimension,segmentIds:builder.config.segmentIds,reportId:builder.reportId,
           revision: builder.revision, mode:builder.config.mode, issuer: builder.identity, public: true, token, expiresAt: Date.now() + retryWindowMs + 3600000,
         } });
         const url = new URL("/api/reports/builder/download/" + snapshot.id, base);

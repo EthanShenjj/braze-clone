@@ -130,9 +130,12 @@ export function scheduledEngagementPeriod(scheduledAt: Date, config: EngagementS
 }
 
 export type EngagementEvent = ReportEvent & { source: string };
-export function engagementRows(events: EngagementEvent[], filter: EngagementFilter, timeZone: string) {
+export type EngagementGroup = { id: string; name: string; ownerId: string; source: string; channel: string; day: string; detail?: string };
+
+export function engagementRows(events: EngagementEvent[], filter: EngagementFilter, timeZone: string,
+  groupBy?: (event: EngagementEvent, channel: string, day: string) => EngagementGroup[]) {
   const formatter = timeZoneFormatter(timeZone);
-  const groups = new Map<string, { name: string; ownerId: string; source: string; day: string; channel: string; counts: Map<string, number>; opens: Set<string>; clicks: Set<string> }>();
+  const groups = new Map<string, EngagementGroup & { counts: Map<string, number>; opens: Set<string>; clicks: Set<string> }>();
   const countedTypes = new Set(["sent", "accepted", "delivered", "impression", "impressed", "opened", "clicked", "conversion", "failed", "bounced", "hard_bounce", "soft_bounce", "unsubscribed", "complained"]);
   for (const row of events) {
     const channel = row.channel === "kakaotalk" ? "kakao" : row.channel;
@@ -140,12 +143,17 @@ export function engagementRows(events: EngagementEvent[], filter: EngagementFilt
     const timestamp = Date.parse(row.created_at);
     if (!Number.isFinite(timestamp)) continue;
     const day = filter.grouping === "day" ? utcDate(wallTime(timestamp, formatter)) : "";
-    const key = JSON.stringify([row.source, row.campaign_id, channel, day]);
-    const group = groups.get(key) ?? { name: row.campaign_name || row.campaign_id, ownerId: row.campaign_id, source: row.source, day, channel, counts: new Map(), opens: new Set(), clicks: new Set() };
-    groups.set(key, group);
-    group.counts.set(row.event_type, (group.counts.get(row.event_type) ?? 0) + 1);
-    if (row.user_id && row.event_type === "opened") group.opens.add(row.user_id);
-    if (row.user_id && row.event_type === "clicked") group.clicks.add(row.user_id);
+    const keys = groupBy ? groupBy(row, channel, day) : [{
+      id: JSON.stringify([row.source, row.campaign_id, channel, day]), name: row.campaign_name || row.campaign_id,
+      ownerId: row.campaign_id, source: row.source, day, channel,
+    }];
+    for (const key of keys) {
+      const group = groups.get(key.id) ?? { ...key, counts: new Map(), opens: new Set(), clicks: new Set() };
+      groups.set(key.id, group);
+      group.counts.set(row.event_type, (group.counts.get(row.event_type) ?? 0) + 1);
+      if (row.user_id && row.event_type === "opened") group.opens.add(row.user_id);
+      if (row.user_id && row.event_type === "clicked") group.clicks.add(row.user_id);
+    }
   }
   return [...groups.values()].map(({ counts, opens, clicks, ...row }) => {
     const count = (type: string) => counts.get(type) ?? 0;
@@ -156,7 +164,8 @@ export function engagementRows(events: EngagementEvent[], filter: EngagementFilt
       failed: count("failed"), bounced: count("bounced") + count("hard_bounce") + count("soft_bounce"),
       unsubscribed: count("unsubscribed"), complaints: count("complained"),
     };
-  }).sort((a, b) => a.day.localeCompare(b.day) || a.source.localeCompare(b.source) || a.name.localeCompare(b.name) || a.ownerId.localeCompare(b.ownerId) || a.channel.localeCompare(b.channel));
+  }).sort((a,b)=>a.day.localeCompare(b.day)||a.source.localeCompare(b.source)||a.name.localeCompare(b.name)||
+    a.ownerId.localeCompare(b.ownerId)||a.channel.localeCompare(b.channel)||(a.detail??"").localeCompare(b.detail??""));
 }
 
 export type EngagementRow = ReturnType<typeof engagementRows>[number];

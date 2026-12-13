@@ -229,6 +229,50 @@ test("Automatic reports add matching Canvases without expanding manual or previo
   assert.deepEqual(snapshot.data.owners.map(owner=>owner.id),[first.id]);
 });
 
+test("Report filters use actual sends, and Canvas drilldowns and CSV use the selected columns", async () => {
+  const route=await import("../app/api/reports/builder/route.ts");
+  const download=await import("../app/api/reports/builder/download/[id]/route.ts");
+  const workspaceId="report-controls";
+  const graph={nodes:[entry,node("step","message",{channel:"email",additionalChannels:[{channel:"banner"}]})],
+    edges:[["entry","step"]],variants:[{id:"path-control",name:"Enrollment path",weight:100}]};
+  const journey=store.createCanvas({workspaceId,name:"Welcome journey",graph,tags:["onboarding"]});
+  const banner=store.upsertCampaign({id:"report-controls-banner",name:"Banner only",channel:"banner",config:{workspaceId}});
+  const db=store.predictiveDatabase();
+  db.prepare("INSERT INTO canvas_runs VALUES (?,?,?,?,?,?,?,?)").run("report-controls-run",journey.id,"2026-12-02",1,1,1,
+    JSON.stringify(graph),JSON.stringify([{userId:"report-user",variantId:"path-control",steps:[]}]));
+  const event=db.prepare("INSERT INTO message_events VALUES (?,?,?,?,?,?,?)");
+  const facts={workspaceId,canvasRunId:"report-controls-run",variantId:"email-variation",nodeId:"step"};
+  event.run("control-email-sent",journey.id,"email","report-user","sent","2026-12-02T12:00:00.000Z",JSON.stringify(facts));
+  event.run("control-email-clicked",journey.id,"email","report-user","clicked","2026-12-02T12:10:00.000Z",JSON.stringify(facts));
+  event.run("control-banner-sent",journey.id,"banner","report-user","sent","2026-12-02T12:15:00.000Z",JSON.stringify(facts));
+  event.run("control-banner-only",banner.id,"banner","report-user","sent","2026-12-02T12:15:00.000Z",JSON.stringify({workspaceId}));
+  event.run("control-preview",journey.id,"email","report-user","delivered","2026-12-05T12:00:00.000Z",JSON.stringify({...facts,attributes:{mode:"simulation"}}));
+  const url="/api/reports/builder?workspaceId="+workspaceId;
+  const catalog=await route.GET(request(url)).json();
+  assert.equal(catalog.owners.find(row=>row.id===journey.id).lastSent,"2026-12-02T12:15:00.000Z");
+  const base={action:"run",from:"2026-12-01",to:"2026-12-06",timeZone:"UTC"};
+  const run=async config=>{
+    const result=await route.POST(request(url,{...base,config}));
+    assert.equal(result.status,200);
+    return result.json();
+  };
+  const automatic=await run({mode:"automatic",dimension:"channel",drilldown:"date",metrics:["clicked","sent"]});
+  assert.deepEqual(automatic.owners.map(owner=>owner.id),[journey.id]);
+  assert.deepEqual(automatic.rows.map(row=>[row.channel,row.day,row.clicked,row.sent]),[["email","2026-12-02",1,1]]);
+  assert.equal((await route.POST(request(url,{...base,config:{mode:"automatic",channels:["banner"]}}))).status,400);
+  const manual={mode:"manual",source:"canvas",ownerIds:[journey.id],dimension:"owner",metrics:["clicked","sent"]};
+  const byVariant=await run({...manual,drilldown:"variant"});
+  assert.deepEqual(byVariant.rows.map(row=>[row.detail,row.sent]),[["Enrollment path",2]]);
+  const byStep=await run(manual);
+  assert.deepEqual(byStep.views.message.map(row=>row.channel).sort(),["banner","email"]);
+  const id=byStep.downloadUrl.split("/").at(-1);
+  const csv=await download.GET(request(byStep.downloadUrl+"?view=message"),{params:Promise.resolve({id})});
+  assert.equal(csv.status,200);
+  const contents=await csv.text();
+  assert.match(contents.split("\n")[0],/"Clicks","Sent"\r?$/);
+  assert.match(contents,/Welcome journey \/ step \/ Email/);
+});
+
 test("Shareable previews stay static and remove tracking and addresses", async () => {
   const {POST}=await import("../app/api/preview-shares/route.ts");
   const {GET}=await import("../app/api/preview-shares/[id]/route.ts");
