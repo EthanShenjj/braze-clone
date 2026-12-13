@@ -3,15 +3,18 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Copy, Eye, Plus, Send, X } from "lucide-react";
 import { moduleDefaults, objectValue, validateModule, workspaceModules, type ModuleField } from "@/lib/workspace-modules";
 import { Badge, Card, Empty, FormField, Modal, Notice, ResourceTable, Tabs, WorkspacePage, downloadJson, postAction, requestJson, styles, useRows, type WorkspaceRow } from "./workspace-kit";
-import { useUnsavedChanges } from "./workspace-unsaved";
+import { useUiText } from "./ui-locale";
+import { confirmDiscard, useUnsavedChanges } from "./workspace-unsaved";
 import { publishedLandingData, type LandingQuestion } from "@/lib/landing-page-model";
 import { consoleAgentTypes } from "@/lib/agent-console-model";
+import { AgentOutputFields } from "./agent-output-fields";
 import AgentInspection from "./agent-inspection";
 import LandingPageForm from "./landing-page-form";
 import { UserEventRecorder } from "./data-workspaces";
 
 type ModuleProps = { page: string; workspaceId?: string; notify: (message: string) => void };
 export default function ModuleManager({ page, workspaceId = "local", notify }: ModuleProps) {
+  const t = useUiText();
   const config = workspaceModules[page];
   const scoped = [...consoleAgentTypes, "approval-workflow", "feature-flags", "landing-pages", "surveys", "banners", "banner-placements", "cloud-data-ingestion", "currents", "data-sharing"].includes(page);
   const store = useRows(page, scoped ? workspaceId : undefined);
@@ -47,20 +50,20 @@ export default function ModuleManager({ page, workspaceId = "local", notify }: M
     void surveyLibrary.reload();
   };
   const rowActions = (row: WorkspaceRow) => <>
-    <button className="secondary small" disabled={Boolean(busy)} onClick={() => setEditing(row)}>Edit</button>
+    <button className="secondary small" disabled={Boolean(busy)} onClick={() => setEditing(row)}>{t("Edit")}</button>
     {page === "surveys" && <button className="secondary small" onClick={() => showSurveyResponses(row.id)}>View responses</button>}
     {page === "feature-flags" && row.status !== "Archived" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "toggle")}>{row.data.enabled ? "Disable" : "Enable"}</button>}
-    {page === "landing-pages" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "publish")}>Publish</button>{row.status === "Published" && typeof publishedLandingData(row)?.slug === "string" && <a href={`/pages/${encodeURIComponent(String(publishedLandingData(row)?.slug))}`} target="_blank" rel="noreferrer">View page</a>}</>}
-    {page === "cloud-data-ingestion" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "validate")}>Validate</button><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "sync")}>Sync now</button></>}
+    {page === "landing-pages" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "publish")}>{t("Publish")}</button>{row.status === "Published" && typeof publishedLandingData(row)?.slug === "string" && <a href={`/pages/${encodeURIComponent(String(publishedLandingData(row)?.slug))}`} target="_blank" rel="noreferrer">View page</a>}</>}
+    {page === "cloud-data-ingestion" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "validate")}>{t("Validate")}</button><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "sync")}>Sync now</button></>}
     {page === "data-transformation" && <><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "preview")}>Test</button><button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "apply")}>Apply payload</button></>}
     {page === "technology-partners" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "check")}>Check configuration</button>}
     {["currents", "data-sharing"].includes(page) && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "export")}>Export events</button>}
-    {consoleAgentTypes.includes(page) && <button className="secondary small" onClick={() => setInspecting(row)}>Test and history</button>}
-    {page === "ai-decisioning" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "run")}>Run agent</button>}
+    {consoleAgentTypes.includes(page) && <button className="secondary small" onClick={() => setInspecting(row)}>{t("Test and history")}</button>}
+    {page === "ai-decisioning" && <button className="secondary small" disabled={Boolean(busy)} onClick={() => void action(row, "run")}>{t("Run agent")}</button>}
     <button className="secondary small" aria-label={`Duplicate ${row.name}`} onClick={() => { setDuplicate(row); setEditing("new"); }}><Copy size={13}/></button>
     {config.statuses && <button className="secondary small" disabled={Boolean(busy) || ["Archived", "Paused"].includes(row.status)} onClick={() => void action(row, "archive")}>{config.statuses.includes("Archived") ? "Archive" : "Pause"}</button>}
   </>;
-  return <WorkspacePage title={config.title} description={config.description} actions={<>{["cloud-data-ingestion", "data-transformation", "surveys"].includes(page) && <button className="secondary" onClick={() => { setResponseFilter(null); if (!history && page === "surveys") void surveyLibrary.reload(); setHistory(!history); }}>{history ? "Back to list" : page === "surveys" ? "Responses" : "Sync history"}</button>}{!config.singleton && <button className="primary" onClick={() => { setDuplicate(null); setEditing("new"); }}><Plus size={15}/> {page === "user-management" ? "Add new user" : `Create ${config.singular}`}</button>}</>}>
+  return <WorkspacePage title={config.title} description={config.description} actions={<>{["cloud-data-ingestion", "data-transformation", "surveys"].includes(page) && <button className="secondary" onClick={() => { setResponseFilter(null); if (!history && page === "surveys") void surveyLibrary.reload(); setHistory(!history); }}>{history ? "Back to list" : page === "surveys" ? "Responses" : "Sync history"}</button>}{!config.singleton && <button className="primary" onClick={() => { setDuplicate(null); setEditing("new"); }}><Plus size={15}/> {t(page === "user-management" ? "Add new user" : `Create ${config.singular}`)}</button>}</>}>
     {actionError && <Notice error>{actionError}</Notice>}
     {page === "surveys" && !history && <Tabs values={["Landing Pages", "Campaigns", "Canvas"]} value={surveySource} onChange={setSurveySource}/>}
     {page === "technology-partners" && <Tabs values={["Partner Directory", "Integrations"]} value={tab} onChange={setTab}/>}
@@ -100,6 +103,7 @@ function ModuleEditor({ page, workspaceId, existing, duplicate, initialProvider,
     try {
       const parsed: Record<string, unknown> = { ...source?.data, ...data };
       for (const f of config.fields) if (f.kind === "json") { try { parsed[f.key] = JSON.parse(String(data[f.key] || "null")); } catch { throw new Error(`${f.label} must be valid JSON.`); } }
+      if(page==="canvas-step-agents" && (!Array.isArray(parsed.allowedActions) || parsed.allowedActions.some(v=>typeof v!=="string" || !v.trim()))) throw new Error("Enter a JSON array of action names.");
       if (page === "banner-placements") parsed.placementName = parsed.placementId;
       if (page === "app-settings" && !parsed.apiIdentifier) parsed.apiIdentifier = crypto.randomUUID();
       if (page === "landing-pages" && !existing) { delete parsed.published; delete parsed.publishedAt; }
@@ -108,7 +112,7 @@ function ModuleEditor({ page, workspaceId, existing, duplicate, initialProvider,
       await save(payload, existing); onSaved();
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to save."); } finally { setSaving(false); }
   };
-  const custom = new Set(page === "feature-flags" ? ["rules", "properties"] : page === "surveys" ? ["questions"] : page === "landing-pages" ? ["surveyId"] : page === "banners" ? ["placement"] : []);
+  const custom = new Set(page==="canvas-step-agents"?["allowedActions","fallbackOutput"]:page === "feature-flags" ? ["rules", "properties"] : page === "surveys" ? ["questions"] : page === "landing-pages" ? ["surveyId"] : page === "banners" ? ["placement"] : []);
   const preview = tab === "Preview";
   const selectedSurvey = page === "landing-pages" ? options.rows.find(row => row.id === data.surveyId) : undefined;
   return <>
@@ -123,13 +127,14 @@ function ModuleEditor({ page, workspaceId, existing, duplicate, initialProvider,
       {!config.singleton && <div className={styles.grid}><FormField label="Name *"><input autoFocus required maxLength={200} value={name} onChange={e => setName(e.target.value)}/></FormField>{config.statuses && <FormField label="Status"><select value={status} onChange={e => setStatus(e.target.value)}>{config.statuses.filter(s => page !== "landing-pages" || s !== "Published" || existing?.status === "Published").map(s => <option key={s}>{s}</option>)}</select></FormField>}</div>}
       {!config.singleton && <FormField label="Description"><input value={description} onChange={e => setDescription(e.target.value)}/></FormField>}
       <div className={styles.grid}>{config.fields.filter(f => !custom.has(f.key)).map(f => <div key={f.key} className={["textarea", "json"].includes(f.kind ?? "") ? styles.full : ""}><ModuleInput field={f} value={data[f.key]} disabled={Boolean(existing && f.immutable)} onChange={v => patch(f.key, v)}/></div>)}</div>
+      {page==="canvas-step-agents" && <AgentOutputFields data={data} patch={patch}/>}
       {page === "feature-flags" && <><FeatureRules value={String(data.rules ?? "[]")} onChange={v => patch("rules", v)}/><ModuleInput field={config.fields.find(f => f.key === "properties")!} value={data.properties} onChange={v => patch("properties", v)}/></>}
       {page === "surveys" && <QuestionBuilder value={String(data.questions ?? "[]")} onChange={v => patch("questions", v)}/>}
       {page === "landing-pages" && <FormField label="Survey (optional)"><select value={String(data.surveyId ?? "")} onChange={event => patch("surveyId", event.target.value)}><option value="">No survey</option>{options.rows.filter(row => row.status === "Active" || row.id === data.surveyId).map(row => <option key={row.id} value={row.id}>{row.name}{row.status !== "Active" ? ` (${row.status})` : ""}</option>)}{Boolean(data.surveyId) && !selectedSurvey && <option value={String(data.surveyId)}>Unavailable survey</option>}</select></FormField>}
       {page === "banners" && <><ModuleInput field={config.fields.find(field => field.key === "placement")!} value={data.placement} onChange={value => patch("placement", value)}/>{options.rows.some(row => row.status === "Active") && <FormField label="Registered placements"><select value={String(data.placement ?? "")} onChange={event => patch("placement", event.target.value)}><option value="">Choose a registered placement</option>{options.rows.filter(row => row.status === "Active").map(row => <option key={row.id} value={String(row.data.placementId)}>{row.name}</option>)}</select></FormField>}</>}
       {options.error && <Notice error>{options.error}</Notice>}
       </div></div>
-    <footer className={styles.formFooter}>{!embedded && <button type="button" className="secondary" onClick={() => { if (!dirty || window.confirm("Discard your unsaved changes?")) onClose(); }}>Cancel</button>}{preview ? <button key="configure" type="button" className="secondary" onClick={event => { event.preventDefault(); setTab("Configure"); }}>Back to configure</button> : <button key="save" type="submit" className="primary" disabled={saving}>{saving ? "Saving…" : embedded ? "Save changes" : existing ? "Save changes" : `Create ${config.singular}`}</button>}</footer>
+    <footer className={styles.formFooter}>{!embedded && <button type="button" className="secondary" onClick={() => { if (!dirty || confirmDiscard()) onClose(); }}>Cancel</button>}{preview ? <button key="configure" type="button" className="secondary" onClick={event => { event.preventDefault(); setTab("Configure"); }}>Back to configure</button> : <button key="save" type="submit" className="primary" disabled={saving}>{saving ? "Saving…" : embedded ? "Save changes" : existing ? "Save changes" : `Create ${config.singular}`}</button>}</footer>
   </form></>;
 }
 function ModuleInput({ field, value, onChange, disabled }: { field: ModuleField; value: unknown; onChange: (v: unknown) => void; disabled?: boolean }) {

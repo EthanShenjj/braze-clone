@@ -1,0 +1,149 @@
+/* Workspace primitives. Keep public pages and delivered message markup independent. */
+:root {
+  --ui-ink:#171720;
+  --ui-muted:#64646e;
+  --ui-edge:#99999f;
+  --ui-divider:#e4e4e7;
+  --ui-accent:#6128d7;
+  --ui-hover:#f5f5f7;
+  --ui-focus:#8950ed;
+  --ui-surface:white;
+  --ui-control:40px;
+  --ui-compact:34px;
+  --ui-radius:6px;
+  --ui-gutter:12px;
+  --ui-popup:151;
+  --ui-shadow:0 5px 16px rgb(25 19 47 / 15%);
+  --ui-font:Aribau,Arial,sans-serif;
+}
+
+.app-shell .search-button kbd {color:var(--ui-muted);font-size:12px}
+.app-shell .search-button span {text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.app-shell .sidebar-navigation {overscroll-behavior:contain}
+.app-shell .drawer-backdrop {inset:0 0 0 var(--rail)}
+.app-shell .nav-drawer {
+  width:min(380px,100%);
+  max-width:100%;
+  border-radius:0 14px 14px 0;
+  font:14px/1.4 var(--ui-font);
+  color:var(--ui-ink);
+  overscroll-behavior:contain;
+}
+.app-shell .nav-drawer > header {
+  display:flex;align-items:center;justify-content:space-between;
+}
+.app-shell .nav-drawer > header h2 {font-size:18px;margin:0}
+.app-shell .nav-drawer > header button {
+  display:grid;place-items:center;width:32px;height:32px;
+  border:0;border-radius:var(--ui-radius);background:transparent;color:var(--ui-muted);
+}
+.app-shell .nav-drawer > header button:hover {background:var(--ui-hover)}
+.app-shell .content-library-drawer {padding:20px 16px 22px}
+.content-library-drawer > header {margin:0 8px 16px 12px;padding-bottom:0}
+.content-library-directory {display:grid;gap:24px}
+.content-library-directory section {padding-top:21px;position:relative}
+.content-library-directory section::before {
+  content:"";position:absolute;inset:0 24px auto;height:1px;background:var(--ui-divider);
+}
+.content-library-directory h3 {
+  display:flex;align-items:center;gap:9px;
+  font-size:16px;margin:0 24px 11px;color:var(--ui-ink);
+}
+.content-library-directory h3 svg {color:#34434f}
+.content-library-directory button {
+  width:100%;padding:6px 24px;display:flex;align-items:center;
+  min-height:34px;border:0;border-radius:8px;text-align:left;
+  background:transparent;color:var(--ui-ink);font:14px/20px var(--ui-font);
+}
+.content-library-directory button:is(:hover,[aria-current="page"]),
+.app-shell .create-option:focus-visible {background:var(--ui-hover)}
+.content-library-directory button:focus-visible,
+.app-shell .create-option:focus-visible {
+  outline:2px solid var(--ui-focus);outline-offset:-2px;
+}
+.app-shell .create-menu {width:min(325px,calc(100vw - 32px));box-shadow:var(--ui-shadow)}
+.ui-tab-strip {display:flex;align-items:stretch;gap:inherit;min-width:0;flex-wrap:inherit}
+.ui-tab-strip > button {flex:none}
+.app-shell .main-area .page-content {min-width:0;max-width:100%}
+.app-shell :where(.page-content,[role="dialog"],.editor-body) input:is([type=checkbox],[type=radio]) {
+  accent-color:var(--ui-accent);
+}
+.app-shell :where(.page-content,[role="dialog"],.editor-body) label:has(> input:is([type=checkbox],[type=radio])) {
+  min-height:26px;cursor:pointer;
+}
+.app-shell :where(.page-content,[role="dialog"],.editor-body) :is(button,input,textarea,select):focus-visible {
+  outline:2px solid var(--ui-focus);outline-offset:2px;
+}
+.app-shell :where(.page-content,[role="dialog"],.editor-body) input[role="combobox"]:focus-visible {
+  outline:none;
+}
+.app-shell :is(.primary,.secondary) {font-family:var(--ui-font);border-radius:var(--ui-radius)}
+.app-shell .main-area .page-content > header h1 {color:var(--ui-ink)}
+.app-shell .main-area .page-content :is(p,td,th) {overflow-wrap:anywhere}
+.app-shell .main-area .page-content table {font-variant-numeric:tabular-nums}
+.app-shell .main-area .page-content th {font-size:12px}
+.app-shell :is(.page-content,.workspace-controls,[role="dialog"]) select:not([multiple],[size]) {
+  max-width:100%;min-width:0;appearance:none;
+  border-radius:var(--ui-radius);border:1px solid var(--ui-edge);
+  padding:0 34px 0 12px;height:var(--ui-control);
+  background-color:white;color:var(--ui-ink);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2364646e' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-size:16px;background-position:right 10px center;background-repeat:no-repeat;
+  font:14px var(--ui-font);text-overflow:ellipsis;
+}
+.app-shell :is(.page-content,.workspace-controls,[role="dialog"]) select:disabled {background-color:var(--ui-hover);cursor:not-allowed}
+.app-shell :is(.page-content,.workspace-controls,[role="dialog"]) select[aria-invalid="true"] {border-color:#ad203a}
+.app-shell :is(.page-content,.workspace-controls) footer select:not([multiple],[size]) {height:var(--ui-compact)}
+@media(forced-colors:active) {
+  .app-shell :is(.page-content,.workspace-controls,[role="dialog"]) select:not([multiple],[size]) {appearance:auto;background-image:none}
+}
+@media(max-width:800px){
+  .app-shell.campaigns-fidelity-shell:not(.compact) {--rail:58px}
+  .app-shell .nav-drawer {border-radius:0}
+  .app-shell .main-area .page-content {padding-inline:16px}
+}
+@media(max-width:520px){
+  .campaigns-fidelity-shell .topbar .search-button {width:40px;min-width:36px;flex:0 0 40px;justify-content:center;padding:0}
+  .campaigns-fidelity-shell .search-button :is(span,kbd) {display:none}
+  .campaigns-fidelity-shell .topbar {padding-inline:8px;gap:6px}
+  .app-shell .content-library-drawer {padding:20px 10px}
+  .app-shell .main-area .page-content {padding-inline:12px}
+  .app-shell .main-area .page-content > header {flex-wrap:wrap}
+}
+
+
+.workspace-sign-in {display:flex;align-items:end;gap:var(--ui-gutter);flex-wrap:wrap}
+.workspace-sign-in label {display:grid;gap:6px;min-width:0;font-weight:600}
+.workspace-sign-in input,.workspace-sign-in button {
+  min-width:0;max-width:100%;min-height:var(--ui-control);font:14px var(--ui-font);
+  border:1px solid var(--ui-edge);border-radius:var(--ui-radius);padding:0 12px;
+}
+.workspace-sign-in button {color:var(--ui-accent);background:var(--ui-surface);border-color:currentColor}
+.workspace-sign-in button:hover {background:var(--ui-hover)}
+.workspace-sign-in [role="alert"] {flex-basis:100%}
+.campaigns-fidelity-shell .nav-item[aria-expanded="true"] {background:#ffffff29;border-radius:6px}
+.campaigns-fidelity-shell .nav-item:focus-visible {outline:2px solid white;outline-offset:-3px}
+.campaigns-fidelity-shell .nav-item:hover {background-color:#ffffff1c}
+.content-library-directory button:focus {outline:2px solid var(--ui-focus);outline-offset:-2px;background:var(--ui-hover)}
+@media(min-width:801px) and (max-height:840px) {
+  .campaigns-fidelity-shell .brand-word {flex-basis:68px;padding-block:14px}
+  .app-shell.campaigns-fidelity-shell .nav-item {min-height:36px;height:36px!important}
+}
+
+
+
+/* Keep account, help and Operator reachable on compact workspaces. */
+@media(max-width:800px) {
+  .app-shell.campaigns-fidelity-shell .top-actions>.icon-ghost {display:grid}
+  .app-shell.campaigns-fidelity-shell .top-actions>.anchor:has(.profile) {display:flex;padding:0}
+  .app-shell .top-actions>.anchor:has(.profile)>svg {display:none}
+  .app-shell.campaigns-fidelity-shell .top-actions .profile {width:32px;height:32px}
+  .app-shell .top-actions .anchor>[role=dialog] {
+    position:fixed;top:92px;right:8px;max-width:calc(100vw - var(--rail) - 16px);
+    max-height:calc(100dvh - 100px);overflow:auto;overflow-wrap:anywhere
+  }
+}
+@media(max-width:359px){
+  .app-shell.campaigns-fidelity-shell .topbar {gap:2px;padding-inline:4px}
+  .app-shell.campaigns-fidelity-shell .top-actions {gap:2px}
+}

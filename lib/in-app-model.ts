@@ -137,9 +137,8 @@ export function pageButtons(page: InAppPage): InAppButton[] {
 
 export function variantsFor(campaign: InAppCampaign): InAppVariant[] {
   const stored = campaign.config?.iamVariants;
-  if (Array.isArray(stored) && stored.length) return (stored as InAppVariant[]).map(variant => ({ ...variant, keyValuePairs: variant.keyValuePairs ?? [], pages: variant.pages.map(page => ({ ...page, extraBlocks: page.extraBlocks ?? [] })), global: { ...defaultGlobal, ...variant.global } }));
   const channelValues = (campaign.config?.channelValues ?? {}) as Record<string, unknown>;
-  return [{
+  const fallback: InAppVariant = {
     id: "iam_variant_1",
     name: "Variant 1",
     sendTo: (channelValues.sendTo as InAppVariant["sendTo"]) ?? "Both Mobile Apps & Web Browsers",
@@ -147,7 +146,20 @@ export function variantsFor(campaign: InAppCampaign): InAppVariant[] {
     accessibilityLanguage: String(channelValues.accessibilityLanguage ?? ""),
     accessibilityLanguageLiquid: channelValues.accessibilityLanguageLiquid ? String(channelValues.accessibilityLanguageLiquid) : undefined,
     global: { ...defaultGlobal, displayType: (channelValues.layout as InAppGlobalStyle["displayType"]) ?? "Modal" },
-  }];
+  };
+  if (!Array.isArray(stored) || !stored.length) return [fallback];
+  return stored.map((variant: Partial<InAppVariant>, index) => ({
+    ...fallback,
+    id: "iam_variant_" + (index + 1),
+    name: "Variant " + (index + 1),
+    ...variant,
+    keyValuePairs: variant?.keyValuePairs ?? [],
+    // A generic campaign preview may only have a variant stub before the first edit.
+    pages: Array.isArray(variant?.pages)
+      ? variant.pages.map(page => ({ ...page, extraBlocks: page.extraBlocks ?? [] }))
+      : fallback.pages,
+    global: { ...fallback.global, ...variant?.global },
+  }));
 }
 
 export const inAppPageLimit = 10;

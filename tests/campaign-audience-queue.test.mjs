@@ -86,3 +86,13 @@ test('specific-app sessions, recent session windows and feature status use actua
  assert.equal(matching(`session_app_count:${app.id}`,'2'),1);assert.equal(matching(`session_app_first:${app.id}`,'2020-01-01'),1);assert.equal(matching(`session_app_last:${app.id}`,'2021-01-01','greater_than'),1);assert.equal(matching('session_recent:7','1'),1);assert.equal(matching('feature_enabled:catalog_flag','true'),1);
  assert.throws(()=>matching('session_recent:31','1'),/1 and 30/);
 });
+
+test('audience queue accepts KakaoTalk and rejects unknown channel keys', async () => {
+  const draft=store.upsertCampaign({id:'cmp_queue_kakao',name:'KakaoTalk draft',channel:'kakao',config:{}});
+  const job=queue.enqueueAudienceCalculation(draft);
+  await queue.processAudienceCalculationQueue();
+  const done=queue.getAudienceCalculation(job.id);
+  assert.equal(done.status,'Completed');
+  assert.equal(done.result.reachable,0);
+  for(const channel of ['invalid','toString']) assert.throws(()=>queue.enqueueAudienceCalculation({...draft,channel}),/valid campaign snapshot/);
+});

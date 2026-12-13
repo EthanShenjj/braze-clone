@@ -186,7 +186,11 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
   useEffect(() => {
     const stage = stageScrollRef.current;
     if (!stage) return;
-    stage.scrollLeft = Math.max(0, (1500 * zoom - stage.clientWidth) / 2);
+    const center = () => { stage.scrollLeft = Math.max(0, (1500 * zoom - stage.clientWidth) / 2); };
+    center();
+    const resize = new ResizeObserver(center);
+    resize.observe(stage);
+    return () => resize.disconnect();
   }, [zoom, componentsOpen, inspectorOpen, expanded]);
 
 

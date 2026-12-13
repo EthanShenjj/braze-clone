@@ -10,6 +10,7 @@ import {
   Bell, Check, ChevronDown, Copy, Eye, FileCode2, Image as ImageIcon, Plus, Search, Sparkles, Tag, Trash2, X, Zap,
 } from "lucide-react";
 import { emailTemplates, liquidTokens } from "@/lib/email-editor-model";
+import { useUiText } from "./ui-locale";
 import { formatDate, formatNumber, translate, type Locale } from "@/lib/i18n";
 import styles from "./module-workspaces.module.css";
 import TagManagement from "./tag-management";
@@ -56,7 +57,8 @@ export function useResourceList(type: string) {
 }
 
 function WorkspaceHeading({ title, subtitle, actions }: { title: string; subtitle: string; actions?: ReactNode }) {
-  return <div className="page-heading"><div><div className="title-line"><h1>{title}</h1><span className="access-pill">Limited access</span></div><p>{subtitle}</p></div>{actions && <div className="heading-actions">{actions}</div>}</div>;
+  const t = useUiText();
+  return <div className="page-heading"><div><div className="title-line"><h1>{t(title)}</h1><span className="access-pill">{t("Limited access")}</span></div><p>{t(subtitle)}</p></div>{actions && <div className="heading-actions">{actions}</div>}</div>;
 }
 
 function ResourceCard({ row, onEdit, onDelete }: { row: ResourceRow; onEdit?: () => void; onDelete?: () => void }) {
@@ -451,10 +453,10 @@ export function CustomAttributesWorkspace({ locale }: { locale: Locale }) {
     <WorkspaceHeading title="Custom Attributes" subtitle="Live attribute schema aggregated from the synthetic user workspace — these fields are selectable in segment filters." />
     <div className={styles.card}>
       <div className={styles.toolbar}>{field("Search attribute", <input value={query} onChange={event => setQuery(event.target.value)} placeholder="plan, language…" />)}</div>
-      <table className={styles.table}><thead><tr><th>Attribute</th><th>Type</th><th>Coverage</th><th>Sample values</th></tr></thead><tbody>
+      <div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>Attribute</th><th>Type</th><th>Coverage</th><th>Sample values</th></tr></thead><tbody>
         {visible.map(row => <tr key={row.key}><td><b>{row.key}</b></td><td><span className={className(styles.chip, styles.plain)}>{row.type}</span></td><td>{row.coverage}%</td><td className={styles.mono}>{row.samples}</td></tr>)}
         {!visible.length && <tr><td colSpan={4}>{users.length ? "No attributes match." : "Loading users…"}</td></tr>}
-      </tbody></table>
+      </tbody></table></div>
     </div>
   </section>;
 }
@@ -623,8 +625,8 @@ export function NotificationsMenu({ locale, open, onClose, openPage }: { locale:
     window.localStorage.setItem("braze:notifications-read", newest);
     setLastReadAt(newest);
   };
-  return <div className={styles.menu} role="dialog" aria-label="Notifications">
-    <b style={{ padding: "4px 10px", fontSize: 12 }}>Recent activity</b>
+  return <div className={styles.menu} role="dialog" aria-label={translate(locale,"Notifications")}>
+    <b style={{ padding: "4px 10px", fontSize: 12 }}>{translate(locale,"Recent activity")}</b>
     {events.length ? events.map(event => {
       const unread = !lastReadAt || String(event.created_at) > lastReadAt;
       return <div className={styles.notifItem} key={event.id} style={unread ? { background: "#f3effb" } : undefined}>
@@ -639,11 +641,11 @@ export function NotificationsMenu({ locale, open, onClose, openPage }: { locale:
 
 export function ProfileMenu({ locale, open, onClose, notify, openPage }: { locale: Locale; open: boolean; onClose: () => void; notify: (m: string) => void; openPage: (key: string) => void }) {
   if (!open) return null;
-  return <div className={styles.menu} role="dialog" aria-label="Account menu">
+  return <div className={styles.menu} role="dialog" aria-label={translate(locale,"Account menu")}>
     <b style={{ padding: "6px 10px" }}>Demo – Thinkingai</b>
-    <button onClick={() => { openPage("user-management"); onClose(); }}>Account settings</button>
-    <button onClick={() => { openPage("user-management"); onClose(); }}>User management</button>
-    <button onClick={() => { notify("Signed out of the local demo session."); onClose(); }}>Sign out</button>
+    <button onClick={() => { openPage("user-management"); onClose(); }}>{translate(locale,"Account settings")}</button>
+    <button onClick={() => { openPage("user-management"); onClose(); }}>{translate(locale,"User management")}</button>
+    <button onClick={() => { notify("Signed out of the local demo session."); onClose(); }}>{translate(locale,"Sign out")}</button>
   </div>;
 }
 

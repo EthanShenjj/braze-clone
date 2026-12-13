@@ -245,7 +245,7 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
   if (loading) return <div className={styles.message}>Loading Canvas…</div>;
   if (!canvas) return <div className={styles.message} role="alert">{error || "Canvas not found."} <button onClick={onBack}>Back to all Canvases</button></div>;
   return <section className={styles.page} data-step={step}>
-    <div className={styles.topline}><button onClick={() => {if (!(dirty || graphDirty) || window.confirm("Discard unsaved changes?")) onBack();}}>{template ? "Canvas templates" : "Canvas"}</button><span>›</span><strong>{canvas.name ? `Edit ${canvas.name}` : "New Canvas template"}</strong>{!template && !browserDraft && <button onClick={() => setTemplateName(name + " template")}>Save as template</button>}<button className={styles.close} aria-label="Close Canvas" onClick={onBack}><X size={17}/></button></div>
+    <div className={styles.topline}><button onClick={() => {if (!(dirty || graphDirty) || window.confirm("Discard unsaved changes?")) onBack();}}>{template ? "Canvas templates" : "Canvas"}</button><span>›</span><strong>{canvas.name ? `Edit ${canvas.name}` : "New Canvas template"}</strong>{!template && !browserDraft && <button className="secondary small" onClick={() => setTemplateName(name + " template")}>Save as template</button>}<button className={styles.close} aria-label="Close Canvas" onClick={onBack}><X size={17}/></button></div>
     <div className={styles.access}>Limited access</div>
     {browserDraft && <p className={styles.browserNotice}>This Canvas draft is saved in this browser only. A persistent workspace database is required for activation and shared execution history.</p>}
     {step !== "build" && stepper}

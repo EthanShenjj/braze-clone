@@ -1,5 +1,6 @@
 "use client";
 
+import { useUiText } from "./ui-locale";
 import { useEffect, useState } from "react";
 import { engagementChannels, engagementMetricNames, localReportDate } from "@/lib/engagement-report-model";
 import { automaticReportChannels, defaultMessageMetrics, manualReportChannels, messageCanvasViews, messageMetricCategories,
@@ -19,6 +20,7 @@ const channelChoices = (channels:string[])=>channels.map(id=>({id,name:reportCha
 const date = (days = 0) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
 
 export default function MessageReportBuilder({ workspaceId }: { workspaceId: string }) {
+  const t=useUiText();
   const url = "/api/reports/builder?" + new URLSearchParams({ workspaceId });
   const [catalog, setCatalog] = useState<Catalog>();
   const [config, setConfig] = useState(empty);
@@ -149,7 +151,7 @@ export default function MessageReportBuilder({ workspaceId }: { workspaceId: str
     {notice && <Notice>{notice}</Notice>}
     {catalog && <Card title="Report settings"><fieldset disabled={busy} className={styles.form} style={{border:0,padding:0,margin:0,minWidth:0}}>
       <TagSingleSelect label="Saved report" searchable value={saved?.id??legacy?.id??""} change={choose} options={[
-        {id:"",label:"New report"},...catalog.saved.map(row=>({id:row.id,label:row.name})),
+        {id:"",label:t("New report")},...catalog.saved.map(row=>({id:row.id,label:row.name})),
         ...catalog.legacy.map(row=>({id:row.id,label:row.name+" (legacy)"})),
       ]}/>
       {legacy && <Notice>Saving creates a report with the selected sources. The original report stays available in dashboards.</Notice>}
@@ -164,19 +166,19 @@ export default function MessageReportBuilder({ workspaceId }: { workspaceId: str
           const supported=mode==="automatic"?automaticReportChannels:manualReportChannels;
           change({mode,channels:config.channels.filter(channel=>supported.some(value=>value===channel))});
         }}>
-          <option value="manual">Add manually</option><option value="automatic" disabled={catalog.limited}>Add automatically</option>
+          <option value="manual">{t("Add manually")}</option><option value="automatic" disabled={catalog.limited}>{t("Add automatically")}</option>
         </select></FormField>
         <FormField label="Message type"><select value={config.source} onChange={event => change({source:event.target.value as typeof config.source,ownerIds:[]})}>
-          <option value="all">Campaigns and Canvases</option><option value="campaign">Campaigns</option><option value="canvas">Canvases</option>
+          <option value="all">{t("Campaigns and Canvases")}</option><option value="campaign">{t("Campaigns")}</option><option value="canvas">{t("Canvases")}</option>
         </select></FormField>
         <FormField label="Rows"><select value={config.dimension} onChange={event => {
           const dimension=event.target.value as typeof config.dimension;
           change({dimension,...(dimension===config.drilldown||dimension==="message"&&config.drilldown==="channel"?{drilldown:"none",grouping:"message"}:{})});
-        }}>{dimensionOptions.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select></FormField>
+        }}>{dimensionOptions.map(option=><option key={option.id} value={option.id}>{t(option.label)}</option>)}</select></FormField>
         <FormField label="Add drilldown"><select value={config.drilldown} onChange={event=>{
           const drilldown=event.target.value as typeof config.drilldown;
           change({drilldown,grouping:drilldown==="date"?"day":"message"});
-        }}>{breakdownOptions.map(option=><option key={option.id} value={option.id}>{option.label}</option>)}</select></FormField>
+        }}>{breakdownOptions.map(option=><option key={option.id} value={option.id}>{t(option.label)}</option>)}</select></FormField>
       </div>
       {showSegments&&<><CanvasSegmentPicker label="Report segments" selected={config.segmentIds} segments={catalog.segments}
         onChange={segmentIds=>change({segmentIds})}/>
@@ -194,7 +196,7 @@ export default function MessageReportBuilder({ workspaceId }: { workspaceId: str
           <label key={owner.id} style={{display:"block"}}><input type="checkbox" checked={config.ownerIds.includes(owner.id)}
             onChange={event => change({ownerIds:event.target.checked ? [...config.ownerIds,owner.id] : config.ownerIds.filter(id=>id!==owner.id)})}/>
             {owner.name} · {owner.source}</label>)}</div>
-        {!candidates.length&&<p>No messages match the filters.</p>}
+        {!candidates.length&&<p>{t("No messages match the filters.")}</p>}
         <small>{config.ownerIds.length} selected · {candidates.length} matches</small>
       </> : <>
         <CanvasSegmentPicker label="Tags" itemLabel="tag" placeholder="Search tags…" selected={config.tags} segments={tags}
@@ -205,62 +207,62 @@ export default function MessageReportBuilder({ workspaceId }: { workspaceId: str
       <CanvasSegmentPicker label={config.mode==="automatic"?"Channels":"Report channels"} itemLabel="channel" placeholder="Search channels…"
         selected={config.channels} segments={choices} onChange={channels=>change({channels})}/>
       {config.channels.some(channel=>!supported.some(value=>value===channel))&&<Notice>This saved report includes a legacy channel.</Notice>}
-      <div><button type="button" className="secondary" onClick={()=>setMetricOpen(true)}>Customize metrics</button></div>
+      <div><button type="button" className="secondary" onClick={()=>setMetricOpen(true)}>{t("Customize metrics")}</button></div>
       <FormField label="Report name"><input value={name} maxLength={120} onChange={event=>setName(event.target.value)}/></FormField>
       <div className={styles.toolbar}>
-        <button type="button" className="secondary" onClick={()=>void perform("preview")}>Preview</button>
-        <button type="button" className="primary" onClick={()=>void perform("run")}>Run report</button>
-        {catalog.canEdit && <button type="button" className="secondary" disabled={!name.trim()} onClick={()=>void perform("save")}>Save report</button>}
-        {catalog.canSchedule && <button type="button" className="secondary" disabled={!unchanged} onClick={()=>setSchedule(true)}>Schedule email</button>}
+        <button type="button" className="secondary" onClick={()=>void perform("preview")}>{t("Preview")}</button>
+        <button type="button" className="primary" onClick={()=>void perform("run")}>{t("Run report")}</button>
+        {catalog.canEdit && <button type="button" className="secondary" disabled={!name.trim()} onClick={()=>void perform("save")}>{t("Save report")}</button>}
+        {catalog.canSchedule && <button type="button" className="secondary" disabled={!unchanged} onClick={()=>setSchedule(true)}>{t("Schedule email")}</button>}
       </div>
       {busy && <p role="status">Working…</p>}
     </fieldset></Card>}
     {result && <Card title="Report results" actions={result.downloadUrl && <a className="secondary" href={result.downloadUrl+(view?"?view="+view:"")}>Download CSV</a>}>
       {result.views&&<FormField label="Canvas View"><select value={view} onChange={event=>{setView(event.target.value as typeof view);setPage(0);}}>
         <option value="">Report rows</option>
-        {messageCanvasViews.map(value=><option key={value} value={value}>{viewNames[value]}</option>)}
+        {messageCanvasViews.map(value=><option key={value} value={value}>{t(viewNames[value])}</option>)}
       </select></FormField>}
       <p>{result.owners.length} matching sources · {view?currentRows?.length:result.total} rows</p>
-      {!!result.owners.length && <details><summary>Sources included</summary><ul>{result.owners.map(owner=><li key={owner.id}>{owner.name} · {owner.source}</li>)}</ul></details>}
+      {!!result.owners.length && <details><summary>{t("Sources included")}</summary><ul>{result.owners.map(owner=><li key={owner.id}>{owner.name} · {owner.source}</li>)}</ul></details>}
       {rows?.length ? <div className={styles.tableWrap}><table>
-        <thead><tr>{["Name","Drilldown","Date","Channel",...result.metrics.map(metric=>engagementMetricNames[metric])].map(column=><th key={column}>{column}</th>)}</tr></thead>
+        <thead><tr>{["Name","Drilldown","Date","Channel",...result.metrics.map(metric=>engagementMetricNames[metric])].map(column=><th key={column}>{t(column)}</th>)}</tr></thead>
         <tbody>{rows.map(row=><tr key={row.id}>
           <td>{row.name}</td><td>{row.detail||"—"}</td><td>{row.day||"—"}</td><td>{reportChannelNames[row.channel]??(row.channel||"—")}</td>
           {result.metrics.map(metric=><td key={metric}>{row[metric].toLocaleString()}</td>)}
         </tr>)}</tbody>
-      </table></div> : <p>No engagement results for this selection.</p>}
+      </table></div> : <p>{t("No engagement results for this selection.")}</p>}
       {(currentRows?.length??0) > 100 && <div className={styles.pagination}>
-        <button className="secondary" disabled={!page} onClick={()=>setPage(page-1)}>Previous</button>
-        <button className="secondary" disabled={(page+1)*100>=(currentRows?.length??0)} onClick={()=>setPage(page+1)}>Next</button>
+        <button className="secondary" disabled={!page} onClick={()=>setPage(page-1)}>{t("Previous")}</button>
+        <button className="secondary" disabled={(page+1)*100>=(currentRows?.length??0)} onClick={()=>setPage(page+1)}>{t("Next")}</button>
       </div>}
     </Card>}
     {saved && catalog?.schedules.some(row => row.reportId === saved.id) && <Card title="Email schedules">
       <ul>{catalog.schedules.filter(row=>row.reportId===saved.id).map(row=><li key={row.id}>
         {row.name} · {row.nextAt ? new Date(row.nextAt).toLocaleString(undefined,{timeZone}) : row.enabled ? "Queued or completed" : "Paused"}{" "}
-        {row.enabled && <button className="secondary small" disabled={busy} onClick={()=>void perform("pause",{scheduleId:row.id})}>Pause</button>}
+        {row.enabled && <button className="secondary small" disabled={busy} onClick={()=>void perform("pause",{scheduleId:row.id})}>{t("Pause")}</button>}
       </li>)}</ul>
     </Card>}
     {metricOpen&&<Modal title="Customize metrics" onClose={()=>setMetricOpen(false)}>
       <div className={styles.form}>
         <div className={styles.grid}>
-          {Object.entries(messageMetricCategories).map(([group,metrics])=><fieldset key={group}><legend>{group}</legend>
+          {Object.entries(messageMetricCategories).map(([group,metrics])=><fieldset key={group}><legend>{t(group)}</legend>
             {metrics.map(metric=><label key={metric} style={{display:"block"}}>
               <input type="checkbox" checked={config.metrics.includes(metric)} disabled={config.metrics.length===1&&config.metrics.includes(metric)}
                 onChange={event=>change({metrics:event.target.checked?[...config.metrics,metric]:config.metrics.filter(value=>value!==metric)})}/>
-              {" "}{engagementMetricNames[metric]}
+              {" "}{t(engagementMetricNames[metric])}
             </label>)}
           </fieldset>)}
         </div>
-        <ol aria-label="Selected metrics in display order">
+        <ol className={styles.metricOrder} aria-label={t("Selected metrics in display order")}>
           {config.metrics.map((metric,index)=><li key={metric} draggable onDragStart={event=>{event.dataTransfer.setData("text/plain",metric);setDragMetric(metric);}}
             onDragEnd={()=>setDragMetric(undefined)} onDragOver={event=>{if(dragMetric)event.preventDefault();}}
             onDrop={event=>{event.preventDefault();if(dragMetric)moveMetric(dragMetric,index);setDragMetric(undefined);}}>
-            {engagementMetricNames[metric]}{" "}
-            <button type="button" className="secondary small" disabled={index===0} aria-label={`Move ${engagementMetricNames[metric]} up`} onClick={()=>moveMetric(metric,index-1)}>↑</button>{" "}
-            <button type="button" className="secondary small" disabled={index===config.metrics.length-1} aria-label={`Move ${engagementMetricNames[metric]} down`} onClick={()=>moveMetric(metric,index+1)}>↓</button>
+            <span>{t(engagementMetricNames[metric])}</span>
+            <button type="button" className="secondary small" disabled={index===0} aria-label={t("Move {metric} up").replace("{metric}",t(engagementMetricNames[metric]))} onClick={()=>moveMetric(metric,index-1)}>↑</button>{" "}
+            <button type="button" className="secondary small" disabled={index===config.metrics.length-1} aria-label={t("Move {metric} down").replace("{metric}",t(engagementMetricNames[metric]))} onClick={()=>moveMetric(metric,index+1)}>↓</button>
           </li>)}
         </ol>
-        <div><button type="button" className="primary" onClick={()=>setMetricOpen(false)}>Done</button></div>
+        <div className={styles.formFooter}><button type="button" className="primary" onClick={()=>setMetricOpen(false)}>{t("Done")}</button></div>
       </div>
     </Modal>}
     {schedule && <Modal title="Schedule report email" onClose={()=>{if(!busy)setSchedule(false);}}>
@@ -274,17 +276,17 @@ export default function MessageReportBuilder({ workspaceId }: { workspaceId: str
         {error && <Notice error>{error}</Notice>}
         <FormField label="Recipients"><input required value={recipients} onChange={event=>setRecipients(event.target.value)}/></FormField>
         <FormField label="Frequency"><select value={frequency} onChange={event=>setFrequency(event.target.value)}>
-          <option value="now">Immediately</option><option value="once">Once</option><option value="daily">Daily</option>
-          <option value="weekly">Weekly</option><option value="monthly">Monthly</option>
+          <option value="now">{t("Immediately")}</option><option value="once">{t("Once")}</option><option value="daily">{t("Daily")}</option>
+          <option value="weekly">{t("Weekly")}</option><option value="monthly">{t("Monthly")}</option>
         </select></FormField>
         {frequency === "once" && <FormField label={`Date and time in ${timeZone}`}><input required type="datetime-local" value={onceAt} onChange={event=>setOnceAt(event.target.value)}/></FormField>}
         {["daily","weekly","monthly"].includes(frequency) && <FormField label={`Send time in ${timeZone}`}><input type="time" required value={time} onChange={event=>setTime(event.target.value)}/></FormField>}
-        {frequency === "weekly" && <fieldset><legend>Send on</legend>{["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,index)=>
+        {frequency === "weekly" && <fieldset><legend>{t("Send on")}</legend>{["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map((day,index)=>
           <label key={day}><input type="checkbox" checked={weekdays.includes(index)} onChange={event=>setWeekdays(
-            event.target.checked ? [...weekdays,index] : weekdays.filter(value=>value!==index))}/>{day} </label>)}</fieldset>}
+            event.target.checked ? [...weekdays,index] : weekdays.filter(value=>value!==index))}/>{t(day)} </label>)}</fieldset>}
         {frequency === "monthly" && <FormField label="Day of month"><input type="number" min={1} max={31} value={monthDay} onChange={event=>setMonthDay(Number(event.target.value))}/></FormField>}
         <FormField label="Completed days to include"><input type="number" min={1} max={90} value={lookbackDays} onChange={event=>setLookbackDays(Number(event.target.value))}/></FormField>
-        <div><button type="submit" className="primary" disabled={busy}>{busy ? "Scheduling…" : "Schedule email"}</button></div>
+        <div><button type="submit" className="primary" disabled={busy}>{t(busy ? "Scheduling…" : "Schedule email")}</button></div>
       </form>
     </Modal>}
   </WorkspacePage>;

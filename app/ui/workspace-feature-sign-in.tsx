@@ -1,5 +1,6 @@
 "use client";
 
+import { useUiText } from "./ui-locale";
 import { useEffect, useState, type ReactNode } from "react";
 import type { WorkspaceFeatureScope } from "@/lib/workspace-feature-auth";
 
@@ -10,6 +11,7 @@ export function WorkspaceFeatureSignIn({ workspaceId, requiredScope, children }:
   requiredScope: WorkspaceFeatureScope;
   children: ReactNode;
 }) {
+  const t = useUiText();
   const [scopes, setScopes] = useState<WorkspaceFeatureScope[] | null>(null);
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
@@ -35,8 +37,8 @@ export function WorkspaceFeatureSignIn({ workspaceId, requiredScope, children }:
   }, [scopeUrl]);
 
   if (scopes?.includes(requiredScope)) return children;
-  if (scopes === null) return <p role="status">Checking workspace access…</p>;
-  return <form onSubmit={async event => {
+  if (scopes === null) return <p role="status">{t("Checking workspace access…")}</p>;
+  return <form className="workspace-sign-in" onSubmit={async event => {
     event.preventDefault();
     setBusy(true);
     setError("");
@@ -57,8 +59,8 @@ export function WorkspaceFeatureSignIn({ workspaceId, requiredScope, children }:
       setBusy(false);
     }
   }}>
-    <label>Workspace access token <input type="password" autoComplete="off" required value={token} onChange={event => setToken(event.target.value)}/></label>
-    <button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+    <label>{t("Workspace access token")} <input type="password" autoComplete="off" required value={token} onChange={event => setToken(event.target.value)}/></label>
+    <button type="submit" disabled={busy}>{t(busy ? "Signing in…" : "Sign in")}</button>
     {error && <p role="alert">{error}</p>}
   </form>;
 }

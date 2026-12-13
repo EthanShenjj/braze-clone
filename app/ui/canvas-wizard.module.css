@@ -51,3 +51,12 @@
 .pickerCheckbox { display: grid; place-items: center; width: 15px; height: 15px; flex: 0 0 15px; border: 1px solid #9286a1; border-radius: 3px; }
 .pickerCheckbox[data-checked="true"] { background: #6739c7; color: white; border-color: #6739c7; }
 .segmentResults button[data-picker-active="true"] { background: #f2ebfe; }
+
+.segmentPicker {min-width:0}
+.segmentSearch {min-height:var(--ui-control);border:1px solid var(--ui-edge);border-radius:var(--ui-radius);padding:4px 10px}
+.segmentSearch>input {min-width:min(80px,100%);width:0}
+.segmentResults {box-sizing:border-box;overscroll-behavior:contain;box-shadow:var(--ui-shadow);z-index:var(--ui-popup)}
+.segmentResults [role=option] {min-height:38px;padding:8px 12px;text-align:left;overflow-wrap:anywhere}
+.segmentResults [role=option]:is(:hover,[aria-selected=true],[data-picker-active=true]) {background:#f4efff}
+
+.card select { min-width:0; max-width:100% }

@@ -1,5 +1,6 @@
 "use client";
 
+import { navigateTabs } from "./tab-strip";
 import { useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import type { Component, Editor } from "grapesjs";
 import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronUp, Code2, Copy, Film, Heading1, LetterText, PilcrowLeft, Image as ImageIcon, LayoutGrid, List, Menu, Monitor, MousePointer2, MoveVertical, PanelTop, Pilcrow, Rows3, SeparatorHorizontal, Share2, Smartphone, Smile, Trash2, X } from "lucide-react";
@@ -75,7 +76,7 @@ export default function GrapesSidebar({ editor, selected, tab, onTab, globalStyl
   const sides = [padding[0], padding[1] ?? padding[0], padding[2] ?? padding[0], padding[3] ?? padding[1] ?? padding[0]];
 
   return <aside className={styles.sidebar} aria-label="Email design tools">
-    <div role="tablist" aria-label="Email design panels" className={styles.tabs}>{([['content', LayoutGrid], ['rows', Rows3], ['settings', PanelTop]] as const).map(([name, Icon]) => <button type="button" key={name} role="tab" aria-selected={tab === name} onClick={() => { clearSelection(); onTab(name); }}><Icon size={19}/>{name.toUpperCase()}</button>)}</div>
+    <div role="tablist" onKeyDown={navigateTabs} aria-label="Email design panels" className={styles.tabs}>{([['content', LayoutGrid], ['rows', Rows3], ['settings', PanelTop]] as const).map(([name, Icon]) => <button type="button" key={name} role="tab" aria-selected={tab === name} tabIndex={tab === name ? 0 : -1} onClick={() => { clearSelection(); onTab(name); }}><Icon size={19}/>{name.toUpperCase()}</button>)}</div>
     {component ? <div key={selected?.cid} className={styles.properties}>
       <div className={styles.propertyHeader}><b>{title}</b><button type="button" aria-label="Duplicate selected block" onClick={clone}><Copy size={16}/></button><button type="button" aria-label="Delete selected block" onClick={() => { component.remove(); clearSelection(); onChange(); }}><Trash2 size={16}/></button><button type="button" aria-label="Close properties" onClick={clearSelection}><X size={17}/></button></div>
       <div className={styles.selectedKind}>{isTitle ? "TITLE" : isList ? "LIST" : kind.includes("video") ? "VIDEO" : selected?.label}</div>

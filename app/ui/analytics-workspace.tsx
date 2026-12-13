@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import MessageReportBuilder from "./message-report-builder";
 import OptimizerReportPanel from './optimizer-report-panel';
 import { Plus, Save } from "lucide-react";
-import type { Locale } from "@/lib/i18n";
+import { translate, type Locale } from "@/lib/i18n";
 import { EngagementReportPanel } from "./engagement-report-panel";
 import { customEventSummary, filteredEvents, groupMessages, messageSummary, revenueSummary, type ProfileEvent, type ReportEvent } from "@/lib/reporting-model";
 import { Badge, Card, Empty, FormField, Modal, Notice, Tabs, WorkspacePage, downloadCsv, postAction, requestJson, styles, useRows, type WorkspaceRow } from "./workspace-kit";
@@ -17,9 +17,9 @@ export default function AnalyticsWorkspace({ page, notify, workspaceId = "local"
 }) {
   const [optimizer,setOptimizer]=useState(false);
   if(page==='report-builder')return <div style={{minWidth:0}}>
-   <div style={{display:'flex',gap:12,padding:'12px 20px'}}>
-    <button aria-pressed={!optimizer} className={optimizer?'secondary':'primary'} onClick={()=>setOptimizer(false)}>Message reports</button>
-    <button aria-pressed={optimizer} className={optimizer?'primary':'secondary'} onClick={()=>setOptimizer(true)}>Canvas Step with Canvas Optimizer</button>
+   <div className={styles.reportModes}>
+    <button aria-pressed={!optimizer} className={optimizer?'secondary':'primary'} onClick={()=>setOptimizer(false)}>{translate(locale,"Message reports")}</button>
+    <button aria-pressed={optimizer} className={optimizer?'primary':'secondary'} onClick={()=>setOptimizer(true)}>{translate(locale,"Canvas Step with Canvas Optimizer")}</button>
    </div>
    {optimizer?<OptimizerReportPanel key={workspaceId} workspaceId={workspaceId}/>:<MessageReportBuilder key={workspaceId} workspaceId={workspaceId}/>}
   </div>;

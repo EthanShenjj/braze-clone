@@ -24,3 +24,6 @@
 .helpMenu a{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 16px;color:#332357;text-decoration:none;font-size:14px}.helpMenu a:hover{background:#f2edf9}.tutorialDialog{width:900px;max-width:95vw}.tutorialDialog header{display:flex;justify-content:space-between;align-items:center}.tutorialDialog iframe{border:0;width:100%;aspect-ratio:16/9}
 
 .tourHelp{display:flex;align-items:center}.tourHelp>button:first-child{border-radius:8px 0 0 8px;border-right:0}.tourHelp>button:nth-child(2){border-radius:0 8px 8px 0;padding:0 7px;min-width:30px}.tourHelp .helpMenu{width:300px;max-width:80vw;left:0;right:auto}.helpMenu a{justify-content:flex-start;white-space:nowrap}
+
+.tableWrap { position:relative; min-width:0; max-width:100% }
+.tableWrap .srOnly { left:0; top:0 }

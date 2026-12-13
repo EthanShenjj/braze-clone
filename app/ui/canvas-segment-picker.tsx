@@ -1,4 +1,6 @@
 "use client";
+import { usePickerText, useUiText } from "./ui-locale";
+import { revealOption, usePickerPosition } from "./use-picker-position";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, X } from "lucide-react";
@@ -17,12 +19,15 @@ export function CanvasSegmentPicker({ label, selected, segments, onChange, place
   itemLabel?: string;
   disabled?: boolean;
 }) {
+  const t=useUiText();
+  const text=usePickerText(label);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const {above,height} = usePickerPosition(root,open && !disabled);
   const groups = useMemo(() => {
     const matches = segments.filter(item =>
       (item.name + " " + (item.group ?? "")).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -59,14 +64,14 @@ export function CanvasSegmentPicker({ label, selected, segments, onChange, place
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
   useEffect(() => {
-    if (open) root.current?.querySelector('[data-picker-active="true"]')?.scrollIntoView({ block: "nearest" });
+    if (open) revealOption(root.current?.querySelector<HTMLElement>('[data-picker-active="true"]'));
   }, [open, current]);
 
   let offset = 0;
   return <div className={styles.segmentPicker} ref={root} onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
   }}>
-    <label htmlFor={id}>{label}</label>
+    <label htmlFor={id}>{t(label)}</label>
     <div className={styles.segmentSearch}>
       {selected.map(value => {
         const item = segments.find(option => option.id === value);
@@ -78,7 +83,7 @@ export function CanvasSegmentPicker({ label, selected, segments, onChange, place
       <input ref={input} id={id} disabled={disabled} role="combobox" aria-expanded={open && !disabled}
         aria-controls={`${id}-results`} aria-autocomplete="list"
         aria-activedescendant={open && options[current] ? `${id}-option-${current}` : undefined}
-        placeholder={placeholder} value={query}
+        placeholder={t(placeholder)} value={query}
         onClick={() => setOpen(true)} onChange={event => { setQuery(event.target.value); setOpen(true); setActive(0); }}
         onKeyDown={event => {
           if (event.key === "Escape" && open) { event.preventDefault(); event.stopPropagation(); close(); }
@@ -98,14 +103,14 @@ export function CanvasSegmentPicker({ label, selected, segments, onChange, place
           }
         }}
       />
-      <button type="button" tabIndex={-1} disabled={disabled} className={styles.segmentToggle} aria-label={`Toggle ${label}`}
+      <button type="button" tabIndex={-1} disabled={disabled} className={styles.segmentToggle} aria-label={text.toggle}
         aria-expanded={open && !disabled} onMouseDown={event => event.preventDefault()}
         onClick={() => { if (open) close(); else { input.current?.focus(); setOpen(true); } }}>
         <ChevronDown size={16}/>
       </button>
     </div>
-    <span className={pickerStyles.pickerStatus} role="status">{open && !disabled ? `${options.length} options available. ${selected.length} selected.` : ""}</span>
-    {open && !disabled && <div className={styles.segmentResults} role="listbox" aria-label={`${label} options`} id={`${id}-results`} aria-multiselectable>
+    <span className={pickerStyles.pickerStatus} role="status">{open && !disabled ? text.status(options.length, selected.length) : ""}</span>
+    {open && !disabled && <div className={styles.segmentResults} style={{maxHeight:height,top:above?"auto":"calc(100% + 5px)",bottom:above?"calc(100% + 5px)":"auto"}} role="listbox" aria-label={text.list} id={`${id}-results`} aria-multiselectable>
       {groups.map(group => {
         const items = group.options.map(item => {
           const index = offset++;

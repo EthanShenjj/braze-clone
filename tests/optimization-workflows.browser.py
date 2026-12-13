@@ -40,6 +40,10 @@ with sync_playwright() as p:
     expect(page.get_by_role('listbox',name='Send to these users: options').get_by_role('option')).to_have_count(3)
     subscription.press('End')
     subscription.press('Tab')
+    expect(subscription).to_have_value('users who are subscribed or opted in')
+    subscription.press('ArrowDown')
+    subscription.press('End')
+    subscription.press('Enter')
     expect(subscription).to_have_value('all users, including unsubscribed users')
     subscription.press('ArrowDown')
     subscription.press('Home')
@@ -49,9 +53,10 @@ with sync_playwright() as p:
     subscription.press('ArrowDown')
     subscription.press('Home')
     subscription.press('Enter')
+    app_prefix='QA '+uuid4().hex[:8]+' '
     for platform in ['iOS','Android','Web']:
         app=ctx.request.post(base+'/api/resources/app-settings?workspaceId=local',
-            data={'name':'QA '+platform,'status':'Active','data':{'platform':platform,'packageId':'test.qa.'+platform}})
+            data={'name':app_prefix+platform,'status':'Active','data':{'platform':platform,'packageId':'test.qa.'+platform}})
         assert app.ok,app.text()
     page.goto(base+canvas_url+'&step=basics',wait_until='domcontentloaded')
     page.get_by_role('button',name='Add Conversion Event').click()
@@ -59,7 +64,7 @@ with sync_playwright() as p:
     page.get_by_role('option',name='Users from specific apps').click()
     page.get_by_role('combobox',name='Specific Apps').click()
     for platform in ['iOS','Android','Web']:
-        expect(page.get_by_role('group',name=platform,exact=True).get_by_role('option',name='QA '+platform,exact=False)).to_be_visible()
+        expect(page.get_by_role('group',name=platform,exact=True).get_by_role('option',name=app_prefix+platform,exact=False)).to_be_visible()
     page.get_by_role('combobox',name='Specific Apps').press('Escape')
     page.get_by_role('button',name='Remove Conversion Event').click()
     print('Canvas keyboard selection and grouped app targets verified.')
@@ -123,7 +128,9 @@ with sync_playwright() as p:
     extension.get_by_role('combobox',name='Event property').fill('source')
     extension.get_by_role('option',name='Use “source”').click()
     expect(extension.get_by_label('Property equals')).to_be_enabled()
+    page.once('dialog', lambda dialog: dialog.accept())
     extension.get_by_role('button',name='Close editor').click()
+    expect(extension).to_have_count(0)
     agent_name='Browser QA agent '+uuid4().hex[:8]
     agent=ctx.request.post(base+'/api/resources/canvas-step-agents?workspaceId=local',
         data={'name':agent_name,'status':'Active','data':{'objective':'Guide a user','instructions':'Say hello.'}})
@@ -157,10 +164,11 @@ with sync_playwright() as p:
     expect(page.get_by_role('link',name='Download CSV')).to_have_attribute('href',re.compile(r'.+\?view=step$'))
     page.screenshot(path=str(shots/'report-builder-1440-en.png'))
     print('AI email subject only, independent Webhook, optimizer six-to-four, and report generation verified')
-    for width,height,locale in [(1440,900,'zh'),(1024,768,'en'),(768,1024,'zh')]:
+    for width,height,locale in [(1440,900,'zh-CN'),(1024,768,'en'),(768,1024,'zh-CN')]:
         page.set_viewport_size({'width':width,'height':height})
         page.goto(base+'/analytics/report-builder?workspaceId=local&locale='+locale,wait_until='domcontentloaded')
-        expect(page.get_by_label('Source mode')).to_be_visible()
+        expect(page.locator('html')).to_have_attribute('lang',locale)
+        expect(page.get_by_label('来源模式' if locale=='zh-CN' else 'Source mode')).to_be_visible()
         dimensions=page.evaluate('({inner:innerWidth,scroll:document.documentElement.scrollWidth})')
         assert dimensions['scroll']<=dimensions['inner']+1, dimensions
         page.screenshot(path=str(shots/f'report-builder-{width}-{locale}.png'))
@@ -221,6 +229,16 @@ with sync_playwright() as p:
     picker.fill('added')
     page.get_by_role('option',name='Add credential').click()
     create=page.get_by_role('dialog',name='Add webhook credential')
+    create.get_by_label('Name',exact=True).fill('QA added credential')
+    page.once('dialog',lambda dialog:dialog.dismiss())
+    page.keyboard.press('Escape')
+    expect(create.get_by_label('Name',exact=True)).to_have_value('QA added credential')
+    page.once('dialog',lambda dialog:dialog.accept())
+    page.keyboard.press('Escape')
+    expect(create).to_have_count(0)
+    expect(picker).to_be_focused()
+    picker.click()
+    page.get_by_role('option',name='Add credential').click()
     create.get_by_label('Name',exact=True).fill('QA added credential')
     create.get_by_label('Secret environment variable').fill('BRAZE_WEBHOOK_SECRET_QA')
     create.get_by_role('button',name='Add credential',exact=True).click()

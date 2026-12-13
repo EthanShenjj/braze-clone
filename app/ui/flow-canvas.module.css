@@ -34,3 +34,9 @@
 .embedded[data-details=true] .surface{height:calc(100vh - 392px)}.embedded[data-simple=true] .flowNode{min-height:62px}.embedded[data-simple=true] .flowNode small,.embedded[data-simple=true] .stepSummary{display:none}.embedded[data-simple=true] .nodeAddStep,.embedded[data-simple=true] .pathPorts{top:67px}.expanded .surface,.expanded[data-details=true] .surface{height:calc(100vh - 80px)}
 
 .priorityControl { display: flex; justify-content: flex-end; padding: 6px 16px; }
+
+@media(max-width:1050px) {
+  .stage {display:flex;flex-direction:column}
+  .stage .versionTrigger {position:static;align-self:flex-end;margin:5px 12px;flex:none}
+  .stage .stageScroll {flex:1;min-height:0;width:100%;overflow:auto}
+}

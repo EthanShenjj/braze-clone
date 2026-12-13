@@ -1,5 +1,6 @@
 "use client";
 
+import { navigateTabs } from "./tab-strip";
 import { useState } from "react";
 import { Eye, Info, MessageCircle, X } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
@@ -33,7 +34,7 @@ export function DemoManageAudienceWorkspace({ notify }: SupportingProps) {
   return <section className={`${styles.page} ${styles.managePage}`}>
     <h1>Manage Audience</h1>
     <div className={styles.feedback}><MessageCircle size={18}/><span>Have feedback on this feature?</span><button onClick={() => notify?.("Contact your Braze representative to share feedback on Manage Audience.")}>Send us your thoughts</button></div>
-    <div className={styles.tabs} role="tablist" aria-label="Manage Audience">{(["Merge users", "Delete users"] as const).map(value => <button role="tab" aria-selected={tab === value} key={value} onClick={() => setTab(value)}>{value}</button>)}</div>
+    <div className={styles.tabs} role="tablist" onKeyDown={navigateTabs} aria-label="Manage Audience">{(["Merge users", "Delete users"] as const).map(value => <button role="tab" aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} key={value} onClick={() => setTab(value)}>{value}</button>)}</div>
     {tab === "Merge users" ? <section className={styles.mergeCard}>
       <div className={styles.cardTitle}><h2>Merge users</h2><span className={styles.viewOnly}><Eye size={13}/>View only</span></div>
       <p className={styles.muted}>Merges and previews from the last 30 days are listed</p>

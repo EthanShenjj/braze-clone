@@ -299,7 +299,9 @@ function CredentialDialog({ hostname, workspaceId, onClose, onCreated }: {
       setBusy(false);
     }
   }
-  return <Modal title="Add webhook credential" onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title="Add webhook credential" onClose={onClose} busy={busy}
+    dirty={Boolean(name || scheme!=="Bearer" || credentialEnv || headerName || includeSubdomains ||
+      headerReferences.length!==1 || headerReferences.some(row=>row.headerName || row.credentialEnv))}>
     <div className={styles.dialogFields}>
       {error && <Notice error>{error}</Notice>}
       <FormField label="Name"><input value={name} onChange={event => setName(event.target.value)} /></FormField>

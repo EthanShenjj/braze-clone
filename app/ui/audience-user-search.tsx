@@ -1,5 +1,6 @@
 "use client";
 
+import { navigateTabs } from "./tab-strip";
 import CanvasContentAnalytics from './canvas-content-analytics';
 import {useCallback,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {usePathname,useSearchParams} from 'next/navigation';
@@ -54,7 +55,7 @@ export default function AudienceUserSearch({locale,notify}:{locale:Locale;notify
       <td><button className={styles.link} onClick={()=>void loadProfile(user.id)}>{user.firstName||user.id}</button></td><td>{user.id}</td><td>{user.email}</td><td>{text(user.attributes.phone??user.attributes.phone_number)}</td></tr>)}</tbody></table>
     {labelIds.length>0&&<Panel title="Manage user labels"><UserLabelEditor workspaceId={workspaceId} ids={labelIds} saved={labelsSaved}/></Panel>}</>}
   {profile&&<><article className={styles.identity}><div><img src="/braze-audience/profile-avatar.png" alt=""/><section><h2>{[profile.user.firstName,profile.user.attributes.last_name].filter(Boolean).join(' ')||profile.user.id}</h2><p><b>User ID:</b> {text(profile.user.attributes.external_id??profile.user.id)}</p><p><b>Braze ID:</b> {text(profile.user.attributes.braze_id)}</p><p className={styles.contact}><Mail size={13}/>{profile.user.email||'None'}</p><p className={styles.contact}><Phone size={13}/>{String(profile.user.attributes.phone??profile.user.attributes.phone_number??'None')}</p><button className={styles.link} disabled={!profile.aliases.length} onClick={()=>setAliasesOpen(true)}>User aliases</button></section></div><footer><button aria-label="Refresh user profile" disabled={loading} onClick={()=>void loadProfile(profile.user.id)}><RefreshCw size={19}/></button></footer></article>
-   <nav role="tablist" aria-label="User profile" className={styles.tabs}>{profileTabs.map(name=><button key={name} role="tab" aria-selected={tab===name} onClick={()=>changeTab(name)}>{name}</button>)}</nav>
+   <nav role="tablist" onKeyDown={navigateTabs} aria-label="User profile" className={styles.tabs}>{profileTabs.map(name=><button key={name} role="tab" aria-selected={tab===name} tabIndex={tab===name ? 0 : -1} onClick={()=>changeTab(name)}>{name}</button>)}</nav>
    {tab==='Overview'&&<><Panel title="User labels"><UserLabelEditor key={profile.user.id} workspaceId={workspaceId} ids={[profile.user.id]} labels={Array.isArray(profile.user.attributes.user_labels)?profile.user.attributes.user_labels.filter((value):value is string=>typeof value==='string'):[]} saved={labelsSaved}/></Panel><Overview profile={profile} locale={locale}/></>}
    {tab==='Engagement'&&<Engagement profile={profile} locale={locale} busy={busy} change={change} workspaceId={workspaceId}/>}
    {tab==='Messaging History'&&<MessagingHistory key={profile.user.id} workspaceId={workspaceId} profile={profile} locale={locale}/>}

@@ -42,3 +42,13 @@ test('custom HTML conversion preserves all page navigation and escapes text',()=
 test('legacy campaign content and platform survive migration',()=>{
   const [value]=variantsFor({subject:'Subject',body:'Copy',config:{channelValues:{sendTo:'Web Browsers'}}});assert.equal(value.pages[0].title,'Subject');assert.equal(value.sendTo,'Web Browsers');assert.deepEqual(validateInAppVariant(value),[]);
 });
+
+test('review can render variant stubs before the first IAM edit', () => {
+  const stored = { id: 'iam-legacy', name: 'B' };
+  const [item] = variantsFor({ config: { iamVariants: [stored] } });
+  assert.equal(item.id, stored.id);
+  assert.equal(item.pages.length, 1);
+  assert.ok(item.sendTo);
+  assert.equal(stored.pages, undefined);
+  assert.deepEqual(variantsFor({config:{iamVariants:[{...stored,pages:[]}]}})[0].pages, []);
+});

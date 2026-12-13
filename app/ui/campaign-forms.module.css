@@ -7,3 +7,5 @@
 .hierarchicalCatalog{position:absolute;left:0;width:400px;max-width:calc(100vw - 80px);z-index:90;margin:0;box-shadow:0 5px 18px #25203526}.hierarchicalCatalog .categoryOptions .catalogCategory{display:flex;align-items:center;gap:18px;padding:17px 20px;border:0;min-height:82px}.catalogCategory>svg{flex:none;color:#1f1b25}.hierarchicalCatalog .catalogCategory>span{flex:1;min-width:0}.hierarchicalCatalog .catalogCategory b{font-size:14px}.hierarchicalCatalog .catalogCategory small{font-weight:400;line-height:1.5;margin-top:4px}.hierarchicalCatalog .categoryOptions button>span>svg{float:right;margin-left:8px}.catalogHeader{position:sticky;top:0;z-index:1}.hierarchicalCatalog .categoryOptions button:focus-visible{outline:2px solid #9365df;outline-offset:-2px}
 
 .workspace .triggerComboboxInput input:focus-visible{outline:none}.triggerComboboxInput:focus-within{border-color:#9463e2;box-shadow:0 0 0 1px #9463e2}.triggerOptions button[data-active=true]{outline:2px solid #9860e9;outline-offset:-2px}
+
+.searchbox .link, .filterPicker .link[aria-expanded] { min-width:32px; min-height:32px }

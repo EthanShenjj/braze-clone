@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { newExtensionCondition, type SegmentExtensionCondition, type SegmentExtensionDefinition } from "@/lib/segment-extension-model";
 import { Card, Empty, FormField, Modal, Notice, WorkspacePage, requestJson, styles } from "./workspace-kit";
 
+import { requestAppNavigation } from "@/lib/unsaved-navigation";
 import TagSingleSelect from "./tag-single-select";
 import { DataPlatformPanel } from "./data-platform-panel";
 
@@ -31,6 +32,7 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
   const [editing,setEditing]=useState(false);
   const [name,setName]=useState("");
   const [definition,setDefinition]=useState(newDefinition);
+  const [baseline,setBaseline]=useState("");
   const [preview,setPreview]=useState<number|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -42,7 +44,9 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
   },[workspaceId]);
   useEffect(()=>{const controller=new AbortController();void reload(controller.signal);return()=>controller.abort();},[reload]);
   const open=(row:Extension|null)=>{
-    setSelected(row);setName(row?.name??"");setDefinition(row?.definition??newDefinition());setEditing(true);setPreview(null);setError("");
+    const initial=row?.definition??newDefinition();
+    setBaseline(JSON.stringify([row?.name??"",initial]));
+    setSelected(row);setName(row?.name??"");setDefinition(initial);setEditing(true);setPreview(null);setError("");
   };
   const patch=(value:Partial<SegmentExtensionDefinition>)=>{
     setPreview(null);setDefinition(current=>({...current,...value}));
@@ -86,7 +90,7 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
       </div>
     </Modal>}
     {error&&!editing&&<Notice error>{error}</Notice>}
-    {editing&&<Modal title={selected?"Edit extension":"New extension"} onClose={()=>{if(!busy)setEditing(false);}}>
+    {editing&&<Modal busy={busy} dirty={JSON.stringify([name,definition])!==baseline} title={selected?"Edit extension":"New extension"} onClose={()=>{if(!busy)setEditing(false);}}>
       {error&&<Notice error>{error}</Notice>}
       <form className={styles.form} onSubmit={save}>
         <div className={styles.grid}>
@@ -128,8 +132,10 @@ export default function SegmentExtensions({ workspaceId }: { workspaceId: string
           <button type="button" className="secondary" disabled={definition.conditions.length>=20} onClick={()=>patch({conditions:[...definition.conditions,newExtensionCondition()]})}>Add condition</button>
           <button type="button" className="secondary" disabled={busy} onClick={()=>void action("preview")}>Preview members</button>
           {preview!==null&&<span role="status">{preview.toLocaleString()} matching users</span>}
+        </div>
+        <div className={styles.formFooter}>
+          <button type="button" className="secondary" disabled={busy} onClick={()=>requestAppNavigation(()=>setEditing(false))}>Close editor</button>
           <button type="submit" className="primary" disabled={busy}>Save extension</button>
-          <button type="button" className="secondary" disabled={busy} onClick={()=>setEditing(false)}>Close editor</button>
         </div>
       </form>
     </Modal>}

@@ -1,4 +1,4 @@
-.app-shell:has(.braze-catalog):not(.compact) { --rail:230px; }
+
 .braze-catalog { min-height:calc(100vh - 105px); background:#fff; color:#343542; font-size:13px; }
 .braze-catalog button { cursor:pointer; font:inherit; }
 .braze-catalog button:disabled { cursor:default; opacity:.45; }
@@ -77,5 +77,5 @@
 .catalog-checkbox { display:flex !important; grid-template-columns:none !important; align-items:center; gap:7px !important; }.catalog-checkbox input { width:auto; min-height:0; }.catalog-two-columns { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 .catalog-setting-title { display:flex; justify-content:space-between; align-items:flex-start; gap:20px; }.catalog-setting-title h2 { margin-bottom:4px; }.catalog-setting-title p { margin:0; }.catalog-setting-fields { display:grid; grid-template-columns:1fr 1fr; gap:13px; padding:16px; margin-top:14px; border:1px solid #e3e0e7; border-radius:5px; background:#fbfafc; }
 .catalog-switch { position:relative; width:38px; height:22px; flex:0 0 auto; }.catalog-switch input { position:absolute; opacity:0; }.catalog-switch span { position:absolute; inset:0; border-radius:13px; background:#c8c4ce; transition:.16s; }.catalog-switch span:after { content:""; position:absolute; width:16px; height:16px; top:3px; left:3px; border-radius:50%; background:#fff; transition:.16s; }.catalog-switch input:checked + span { background:#6338c5; }.catalog-switch input:checked + span:after { transform:translateX(16px); }.catalog-switch input:disabled + span { opacity:.55; }
-@media (max-width:900px) { .app-shell:has(.braze-catalog):not(.compact) { --rail:194px; }.catalog-main { padding:20px 16px; }.catalog-pagination,.catalog-search-control,.catalog-preview-tools,.selection-user-controls { flex-wrap:wrap; }.catalog-footer { flex-wrap:wrap; }.selection-sort { grid-template-columns:1fr; } }
+@media (max-width:900px) { .catalog-main { padding:20px 16px; }.catalog-pagination,.catalog-search-control,.catalog-preview-tools,.selection-user-controls { flex-wrap:wrap; }.catalog-footer { flex-wrap:wrap; }.selection-sort { grid-template-columns:1fr; } }
 @media (max-width:650px) { .catalog-heading,.catalog-heading-actions { flex-wrap:wrap; }.catalog-create-choices,.catalog-two-columns,.catalog-setting-fields { grid-template-columns:1fr; }.catalog-field-row { grid-template-columns:1fr 120px 28px; }.selection-filter-editor { grid-template-columns:1fr; }.catalog-modal-backdrop { padding:8px; }.catalog-modal { max-height:calc(100vh - 16px); } }

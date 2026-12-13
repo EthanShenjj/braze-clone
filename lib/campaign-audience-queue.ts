@@ -1,13 +1,13 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
 import {createResource,calculateCampaignAudienceStatistics,getCampaign,getResource,listResources,updateResource,workspaceTransaction,type ResourceRecord} from './braze-store';
-import {audienceCalculationSignature,audienceCalculationSnapshot,type AudienceCalculation,type AudienceStatistics} from './campaign-audience-model';
+import {campaignChannelNames,audienceCalculationSignature,audienceCalculationSnapshot,type AudienceCalculation,type AudienceStatistics} from './campaign-audience-model';
 import type {MessageDraft} from './campaign-shared';
 const resourceType='campaign-audience-calculations';
 function map(row:ResourceRecord):AudienceCalculation{const {snapshot:_,...data}=row.data;return {id:row.id,...data,status:row.status} as AudienceCalculation;}
 function signature(draft:MessageDraft){return createHash('sha256').update(audienceCalculationSignature(draft)).digest('hex');}
 export function enqueueAudienceCalculation(input:MessageDraft,options:{force?:boolean}={}){
- if(!input||typeof input!=='object'||typeof input.channel!=='string'||!['email','push','iam','content','banner','sms','webhook','whatsapp','line','multichannel','operator','feature','api'].includes(input.channel))throw new Error('Provide a valid campaign snapshot.');
+ if(!input||typeof input!=='object'||typeof input.channel!=='string'||!Object.hasOwn(campaignChannelNames,input.channel))throw new Error('Provide a valid campaign snapshot.');
  if(input.config!==undefined&&(!input.config||typeof input.config!=='object'||Array.isArray(input.config)))throw new Error('Provide valid audience criteria.');
  if(input.name!==undefined&&typeof input.name!=='string')throw new Error('Provide a valid Campaign name.');
  if(input.id&&!getCampaign(input.id))throw new Error('Campaign not found.');

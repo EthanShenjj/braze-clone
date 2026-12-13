@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, Plus, RefreshCw } from "lucide-react";
 import { calendarDate, calendarItemPath, occursOn, type CalendarItem } from "@/lib/content-calendar-model";
 import { routeForPage } from "@/lib/navigation";
-import type { Locale } from "@/lib/i18n";
+import { translate, type Locale } from "@/lib/i18n";
 import { workspaceModules } from "@/lib/workspace-modules";
 import ModuleManager from "./module-manager";
 import { ContentBlocksPage, CustomEventsPage, UserImport } from "./data-workspaces";
@@ -27,7 +27,7 @@ export function WorkspaceHub({ page, openPage }: { page: string; openPage: (page
 
 export function SupplementaryWorkspace({ page, workspaceId, notify, openPage, locale = "en" }: { locale?:Locale;page: string; workspaceId: string; notify: (s: string) => void; openPage: (p: string) => void }) {
   if (groups[page]) return <WorkspaceHub page={page} openPage={openPage}/>;
-  if (page === "content-calendar") return <ContentCalendar workspaceId={workspaceId}/>;
+  if (page === "content-calendar") return <ContentCalendar workspaceId={workspaceId} locale={locale}/>;
   if (page === "apis-and-identifiers") return <ApiIdentifiers notify={notify}/>;
   if (page === "custom-events") return <CustomEventsPage/>;
   if (page === "content-blocks") return <ContentBlocksPage notify={notify} workspaceId={workspaceId} locale={locale}/>;
@@ -52,7 +52,8 @@ const calendarChannels: Record<string, string> = {
   push: "Push", banner: "Banner", content: "Content Card", line: "LINE", multichannel: "Multichannel", canvas: "Canvas",
 };
 
-function ContentCalendar({ workspaceId }: { workspaceId: string }) {
+function ContentCalendar({ workspaceId, locale }: { workspaceId: string; locale: Locale }) {
+  const t = (text:string) => translate(locale, text);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [channel, setChannel] = useState("All");
   const [view, setView] = useState("Month");
@@ -83,20 +84,20 @@ function ContentCalendar({ workspaceId }: { workspaceId: string }) {
   return <WorkspacePage title="Content Calendar" description="View scheduled sends and Canvas entry dates. Open an item to see its delivery activity.">
     <Card>
       <div className={styles.toolbar}>
-        <button className="secondary" aria-label="Previous month" onClick={() => move(-1)}><ChevronLeft size={16}/></button>
-        <h2 className={styles.monthLabel}>{month.toLocaleDateString("en", { year: "numeric", month: "long" })}</h2>
-        <button className="secondary" aria-label="Next month" onClick={() => move(1)}><ChevronRight size={16}/></button>
-        <button className="secondary" onClick={() => { const today = new Date(); setMonth(new Date(today.getFullYear(), today.getMonth(), 1)); }}>Today</button>
-        <select aria-label="Channel" value={channel} onChange={event => setChannel(event.target.value)}><option value="All">All channels</option>{Object.entries(calendarChannels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>
-        <select aria-label="Status" value={status} onChange={event => setStatus(event.target.value)}><option value="All">All statuses</option>{[...new Set(items.map(item => item.status))].sort().map(value => <option key={value}>{value}</option>)}</select>
+        <button className="secondary" aria-label={t("Previous month")} onClick={() => move(-1)}><ChevronLeft size={16}/></button>
+        <h2 className={styles.monthLabel}>{month.toLocaleDateString(locale, { year: "numeric", month: "long" })}</h2>
+        <button className="secondary" aria-label={t("Next month")} onClick={() => move(1)}><ChevronRight size={16}/></button>
+        <button className="secondary" onClick={() => { const today = new Date(); setMonth(new Date(today.getFullYear(), today.getMonth(), 1)); }}>{t("Today")}</button>
+        <select aria-label={t("Channel")} value={channel} onChange={event => setChannel(event.target.value)}><option value="All">{t("All channels")}</option>{Object.entries(calendarChannels).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>
+        <select aria-label={t("Status")} value={status} onChange={event => setStatus(event.target.value)}><option value="All">{t("All statuses")}</option>{[...new Set(items.map(item => item.status))].sort().map(value => <option key={value} value={value}>{t(value)}</option>)}</select>
         <Tabs values={["Month", "List"]} value={view} onChange={setView}/>
-        <button className="secondary" disabled={!list.length} onClick={() => downloadCsv("content-calendar", list.map(({ date, item }) => ({ date, name: item.name, time: item.time, channel: label(item), status: item.status, ...item.metrics })))}><Download size={15}/> Export</button>
+        <button className="secondary" disabled={!list.length} onClick={() => downloadCsv("content-calendar", list.map(({ date, item }) => ({ date, name: item.name, time: item.time, channel: label(item), status: item.status, ...item.metrics })))}><Download size={15}/> {t("Export")}</button>
       </div>
       {error && <Notice error>{error}</Notice>}
-      {loading ? <Empty>Loading schedule…</Empty> : view === "Month" ? <>
+      {loading ? <Empty>{t("Loading schedule…")}</Empty> : view === "Month" ? <>
         <div className={styles.calendarScroll}><div className={styles.calendar}>
-          {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => <div className={styles.calendarHeader} key={day}>{day}</div>)}
-          {cells.map(({ day, date, items }) => <div key={date} className={date === calendarDate(new Date()) ? styles.today : ""} style={{ opacity: day.getMonth() === month.getMonth() ? 1 : .5 }}>
+          {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(day => <div className={styles.calendarHeader} key={day}>{t(day)}</div>)}
+          {cells.map(({ day, date, items }) => <div key={date} className={date === calendarDate(new Date()) ? styles.today : ""} style={{ color: day.getMonth() === month.getMonth() ? undefined : "var(--ui-muted)" }}>
             <time dateTime={date}>{day.getDate()}</time>
             {items.map(item => <button key={item.id} type="button" title={`${label(item)} · ${item.name}`} onClick={() => setSelected({ item, date })}>{item.time && <small>{item.time} </small>}{item.name}</button>)}
           </div>)}

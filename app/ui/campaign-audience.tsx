@@ -157,7 +157,8 @@ export function WorkspacePolicySummary({section="all"}:{section?:"all"|"frequenc
   return <section className={styles.card}><h2>Suppression Lists</h2>{suppression?<>{suppression.length?<><p>{suppression.length} workspace suppression {suppression.length===1?"entry applies":"entries apply"} to this Campaign.</p><ul>{suppression.map(row=><li key={row.id}>{row.name}</li>)}</ul></>:<p>There are no suppression lists applied.</p>}<p>To manage suppression for this Campaign, visit <PolicyLink page="suppression-lists">Suppression Lists</PolicyLink>.</p></>:<p>Loading suppression lists…</p>}{section!=="suppression"&&<FrequencyCappingSummary workspaceId={workspaceId}/>} {error&&<p role="alert" className={styles.validation}>{error}</p>}</section>;
 }
 
-export function CampaignAudienceStatistics({draft}:{draft:MessageDraft}) {
+export type ReachState = "pending" | "calculating" | "failed" | number;
+export function CampaignAudienceStatistics({draft,onReach}:{draft:MessageDraft;onReach?:(state:ReachState)=>void}) {
   const [estimate,setEstimate]=useState<AudienceStatistics|null>(null),[error,setError]=useState(''),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[additional,setAdditional]=useState(false),[queueOpen,setQueueOpen]=useState(false);
   const [queue,setQueue]=useState<AudienceCalculation[]>([]),[history,setHistory]=useState<AudienceCalculation[]>([]),[active,setActive]=useState<AudienceCalculation|null>(null);
   const force=useRef(false),signature=audienceCalculationSignature(draft);
@@ -165,25 +166,35 @@ export function CampaignAudienceStatistics({draft}:{draft:MessageDraft}) {
   const loadQueue=async(signal?:AbortSignal)=>{const response=await fetch(queueURL,{signal}),payload=await response.json();if(!response.ok)throw new Error(payload.error??'Could not load calculation queue.');setQueue(payload.queue??[]);setHistory(payload.history??[]);};
   useEffect(()=>{
     const controller=new AbortController();
+    onReach?.("pending");
+    setEstimate(null);setError('');setActive(null);
     const timer=setTimeout(async()=>{
-      setBusy(true);setError('');setEstimate(null);
+      setBusy(true);onReach?.("calculating");
       try{
         const shouldForce=force.current;force.current=false;
         const response=await fetch('/api/campaigns/audience-calculations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({campaign:audienceCalculationSnapshot(draft),force:shouldForce}),signal:controller.signal}),payload=await response.json();if(!response.ok)throw new Error(payload.error??'Could not request audience statistics.');
         let calculation=payload.calculation as AudienceCalculation;
         while(!controller.signal.aborted){
           setActive(calculation);
-          if(calculation.status==='Completed'){setEstimate(calculation.result??null);break;}
+          if(calculation.status==='Completed'){
+            if(!calculation.result || !Number.isFinite(calculation.result.reachable)) throw new Error("Reachable audience unavailable.");
+            setEstimate(calculation.result);
+            onReach?.(calculation.result.reachable);
+            break;
+          }
           if(calculation.status==='Failed'||calculation.status==='Cancelled')throw new Error(calculation.error??`Calculation ${calculation.status.toLowerCase()}.`);
           await new Promise<void>(resolve=>setTimeout(resolve,300));if(controller.signal.aborted)return;
           const poll=await fetch(`/api/campaigns/audience-calculations?id=${encodeURIComponent(calculation.id)}`,{signal:controller.signal}),next=await poll.json();if(!poll.ok)throw new Error(next.error??'Could not load calculation status.');calculation=next.calculation;
         }
-        await loadQueue(controller.signal);
-      }catch(cause){if(!controller.signal.aborted)setError(cause instanceof Error?cause.message:'Could not calculate audience.');}
+        await loadQueue(controller.signal).catch(cause=>{if(!controller.signal.aborted)setError(cause.message);});
+      }catch(cause){if(!controller.signal.aborted){
+        onReach?.("failed");
+        setError(cause instanceof Error?cause.message:'Could not calculate audience.');
+      }}
       finally{if(!controller.signal.aborted)setBusy(false);}
     },180);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[signature,refresh]);
+  },[signature,refresh,onReach]);
   useEffect(()=>{
     if(!queueOpen)return;const controller=new AbortController();
     const poll=()=>{void loadQueue(controller.signal).catch(cause=>{if(!controller.signal.aborted)setError(cause.message);});};poll();const interval=setInterval(poll,1500);return()=>{controller.abort();clearInterval(interval);};
@@ -192,7 +203,7 @@ export function CampaignAudienceStatistics({draft}:{draft:MessageDraft}) {
   const percentage=estimate?.total?estimate.matching/estimate.total*100:0;
   const breakdown=estimate?.channelBreakdown?.length?estimate.channelBreakdown:[{channel:draft.channel,reachable:estimate?.reachable??0,ltv:estimate?.ltv}];
   return <section className={styles.card}><h2>Total Population</h2><div className={styles.population}>
-    <div className={styles.exact}><b>Exact users</b><strong>{estimate?estimate.matching.toLocaleString():busy?'Calculating…':'—'}</strong><span><b>{percentage.toFixed(2)}%</b> of total users</span><progress aria-label="Percent of total users" max={100} value={percentage}/><small>Last calculated: {estimate?.calculatedAt?new Date(estimate.calculatedAt).toLocaleString():'Not calculated'}</small><button className={styles.link} disabled={busy} onClick={()=>{force.current=true;setRefresh(n=>n+1);}}>↻ Refresh exact statistics</button><button className={styles.link} onClick={()=>setQueueOpen(true)}>☷ View calculation queue</button>{busy&&active&&<small role="status">{active.status} · {active.progress}%</small>}</div>
+    <div className={styles.exact}><b>Exact users</b><strong>{estimate?estimate.matching.toLocaleString():busy?'Calculating…':'—'}</strong><span><b>{estimate?percentage.toFixed(2)+'%':'—'}</b> of total users</span><progress aria-label="Percent of total users" max={100} value={estimate?percentage:undefined}/><small>Last calculated: {estimate?.calculatedAt?new Date(estimate.calculatedAt).toLocaleString():'Not calculated'}</small><button className={styles.link} disabled={busy} onClick={()=>{force.current=true;setRefresh(n=>n+1);}}>↻ Refresh exact statistics</button><button className={styles.link} onClick={()=>setQueueOpen(true)}>☷ View calculation queue</button>{busy&&active&&<small role="status">{active.status} · {active.progress}%</small>}</div>
     <div><h4>Channel breakdown</h4><table className={styles.table}><thead><tr><th/>{breakdown.map(row=><th key={row.channel}>{campaignChannelNames[row.channel]??row.channel}</th>)}</tr></thead><tbody><tr><td>Reachable Users</td>{breakdown.map(row=><td key={row.channel}>{estimate?row.reachable.toLocaleString():'—'}</td>)}</tr>{additional&&<><tr><td>% of Workspace</td>{breakdown.map(row=><td key={row.channel}>{estimate?.total?`${(row.reachable/estimate.total*100).toFixed(2)}%`:'—'}</td>)}</tr><tr><td>LTV <span title="Tracked lifetime purchase value for matching users">ⓘ</span></td>{breakdown.map(row=><td key={row.channel}>{row.ltv==null?'—':`${row.ltv.toLocaleString()}${estimate?.ltvCurrency?` ${estimate.ltvCurrency}`:''}`}</td>)}</tr></>}</tbody></table><button className={styles.link} aria-expanded={additional} onClick={()=>setAdditional(!additional)}>{additional?'⊖ Hide':'⊕ Show'} Additional Statistics</button></div>
     </div>{error&&<p className={styles.validation} role="alert">{error}</p>}
     {queueOpen&&<FormModal title="Calculation Queue" close={()=>setQueueOpen(false)} wide><p>View all calculations currently ahead of yours in the queue. Processing speed may be slower if multiple calculations are running for the same workspace.</p><div className={styles.tableScroll}><table className={styles.table}><thead><tr>{['Name','Type','Progress','Estimated time left','Initiator',''].map((heading,i)=><th key={i}>{heading}</th>)}</tr></thead><tbody>{queue.map(item=><tr key={item.id}><td>{item.name}</td><td>{item.type}</td><td>{item.status} · {item.progress}%</td><td>{item.estimatedSecondsLeft==null?'—':`${item.estimatedSecondsLeft}s`}</td><td>{item.initiator}</td><td><button className={styles.link} onClick={()=>void cancel(item.id)}>Cancel</button></td></tr>)}{!queue.length&&<tr><td colSpan={6}>No calculations are waiting.</td></tr>}</tbody></table></div><details><summary>Calculation history</summary><div className={styles.tableScroll}><table className={styles.table}><thead><tr><th>Name</th><th>Requested</th><th>Status</th><th>Exact users</th></tr></thead><tbody>{history.filter(item=>!['Queued','Running'].includes(item.status)).map(item=><tr key={item.id}><td>{item.name}</td><td>{new Date(item.requestedAt).toLocaleString()}</td><td title={item.error}>{item.status}</td><td>{item.result?.matching.toLocaleString()??'—'}</td></tr>)}</tbody></table></div></details><div className={styles.modalActions}><button className={controls.button} onClick={()=>setQueueOpen(false)}>Done</button></div></FormModal>}
