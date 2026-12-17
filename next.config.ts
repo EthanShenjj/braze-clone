@@ -16,6 +16,13 @@ const localDatabaseFiles = [
   "./**/*.{sqlite,sqlite3,db}-{wal,shm,journal}",
 ];
 
+// Serverless instances do not share the SQLite file in /tmp. Keep the
+// browser draft store off by default on persistent, self-hosted installs.
+const vercelDemo = process.env.VERCEL === "1"
+  && process.env.BRAZE_WORKSPACE_FEATURE_ACCESS === undefined
+  && process.env.BRAZE_WEBHOOK_ACCESS === undefined;
+const browserDrafts = process.env.NEXT_PUBLIC_CANVAS_BROWSER_STORAGE ?? String(vercelDemo);
+
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_BUILD_DIR || ".next",
   reactStrictMode: true,
@@ -36,7 +43,7 @@ const nextConfig: NextConfig = {
   },
   turbopack: { root: process.cwd() },
   allowedDevOrigins: ["127.0.0.1", "localhost"],
-  env: { NEXT_PUBLIC_CANVAS_BROWSER_STORAGE: process.env.NEXT_PUBLIC_CANVAS_BROWSER_STORAGE === "true" ? "true" : "false" },
+  env: { NEXT_PUBLIC_CANVAS_BROWSER_STORAGE: browserDrafts === "true" ? "true" : "false" },
 };
 
 export default nextConfig;

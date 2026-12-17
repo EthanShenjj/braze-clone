@@ -1,11 +1,11 @@
 "use client";
 
-import { useRows } from "./workspace-kit";
+import { useRows, type WorkspaceRow } from "./workspace-kit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Archive, ChevronDown, ChevronLeft, ChevronRight, Copy, Filter, LayoutPanelLeft, MoreHorizontal, Plus, Search, Tag, X } from "lucide-react";
 import type { CanvasRecord } from "@/lib/braze-store";
-import { browserCanvasMode, createBrowserCanvas, duplicateBrowserCanvas, getBrowserCanvas, listBrowserCanvases, patchBrowserCanvas, reconcileBrowserCanvasTags, tagBrowserCanvases } from "@/lib/canvas-browser-store";
+import { browserCanvasMode, createBrowserCanvas, createBrowserCanvasFromTemplate, duplicateBrowserCanvas, listBrowserCanvases, patchBrowserCanvas, reconcileBrowserCanvasTags, tagBrowserCanvases } from "@/lib/canvas-browser-store";
 import type { Locale } from "@/lib/i18n";
 import { withLocale } from "@/lib/i18n";
 import { requestAppNavigation } from "@/lib/unsaved-navigation";
@@ -32,14 +32,36 @@ const templates = [
   { id: "payment", name: "Payment reminder", description: "Remind customers before an upcoming payment." },
 ];
 
-export default function CanvasWorkspace({ locale, notify }: { locale: Locale; notify: (message: string) => void }) {
+type WorkspaceProps = { locale: Locale; notify: (message: string) => void };
+
+export default function CanvasWorkspace({ locale, notify }: WorkspaceProps) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
   const workspaceId = searchParams.get("workspace") || searchParams.get("workspaceId") || "local";
-  const refreshRevision = useRef(0);
   const canvasId = pathname.match(/^\/engagement\/canvas\/([^/]+)$/)?.[1] ?? null;
+  const navigate = (id?: string) => requestAppNavigation(() => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (id) params.set("step", "basics");
+    else params.delete("step");
+    params.set("workspaceId", workspaceId);
+    const path = id ? `/engagement/canvas/${encodeURIComponent(id)}` : "/engagement/canvas";
+    router.push(withLocale(`${path}?${params}`, locale));
+  });
+
+  // The collection can lag a successful create. Resolve deep links directly
+  // against the scoped draft and reload the list only when returning to it.
+  if (canvasId) return <CanvasWizard key={`${workspaceId}:${canvasId}`} canvasId={canvasId} onBack={() => navigate()} locale={locale} notify={notify}/>;
+  return <CanvasList key={workspaceId} workspaceId={workspaceId} navigate={navigate} locale={locale} notify={notify}/>;
+}
+
+function CanvasList({ workspaceId, navigate, locale, notify }: WorkspaceProps & { workspaceId: string; navigate: (id: string) => void }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const refreshRevision = useRef(0);
   const [items, setItems] = useState<CanvasRecord[]>([]);
+  const [browserDraftIds, setBrowserDraftIds] = useState<Set<string>>(() => new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("Draft");
@@ -48,10 +70,10 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
   const queryFromUrl = canvasSearchQuery(searchParams.get("name"));
   useEffect(() => { setQuery(queryFromUrl); }, [queryFromUrl]);
   useEffect(() => {
-    if (canvasId || query === queryFromUrl) return;
+    if (query === queryFromUrl) return;
     const timer = setTimeout(() => { const params = new URLSearchParams(searchParams.toString()); if (query) params.set("name", JSON.stringify(query)); else params.delete("name"); router.replace(`${pathname}?${params.toString()}`, {scroll:false}); }, 300);
     return () => clearTimeout(timer);
-  }, [canvasId, query, queryFromUrl, pathname, router, searchParams]);
+  }, [query, queryFromUrl, pathname, router, searchParams]);
   const [filters, setFilters] = useState<CanvasListFilters>(defaultFilters);
   const [columns, setColumns] = useState<Column[]>(["description", "lastEditedBy", "lastEdited"]);
   const [menu, setMenu] = useState<"create" | "filters" | "columns" | string | null>(null);
@@ -78,8 +100,9 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
 
   const refresh = useCallback(async () => {
     const revision = ++refreshRevision.current;
+    let browserItems: CanvasRecord[] = [];
     try {
-      let browserItems = browserCanvasMode ? listBrowserCanvases(workspaceId) : [];
+      if (browserCanvasMode) browserItems = listBrowserCanvases(workspaceId);
       const [canvasResult, tagResult] = await Promise.allSettled([
         fetch(`/api/canvases?workspaceId=${encodeURIComponent(workspaceId)}`, { cache: "no-store" }),
         browserItems.length ? fetch(`/api/tags?workspaceId=${encodeURIComponent(workspaceId)}`, { cache: "no-store" }) : Promise.resolve(null),
@@ -97,8 +120,13 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
       if (revision !== refreshRevision.current) return;
       setItems([...browserItems, ...serverItems.filter(item => !browserItems.some(browserItem => browserItem.id === item.id))]);
       setError("");
-    } catch (cause) { if (revision !== refreshRevision.current) return; if (browserCanvasMode) setItems(listBrowserCanvases(workspaceId)); setError(cause instanceof Error ? cause.message : "Could not load Canvases."); }
-    finally { if (revision === refreshRevision.current) setLoading(false); }
+    } catch (cause) { if (revision !== refreshRevision.current) return; if (browserCanvasMode) setItems(browserItems); setError(cause instanceof Error ? cause.message : "Could not load Canvases."); }
+    finally {
+      if (revision === refreshRevision.current) {
+        setBrowserDraftIds(new Set(browserItems.map(item => item.id)));
+        setLoading(false);
+      }
+    }
   }, [workspaceId]);
   useEffect(() => { setLoading(true); setItems([]); setSelectedTags([]); setSelected([]); setModal(null); void refresh(); }, [refresh]);
   useEffect(() => {
@@ -134,68 +162,63 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
     setColumns(next); localStorage.setItem("canvas-list-columns", JSON.stringify(next));
   };
   const changeSort = (column: "name" | "updatedAt") => { if (sort === column) setDirection(value => value === 1 ? -1 : 1); else { setSort(column); setDirection(column === "name" ? 1 : -1); } };
-  const navigate = (id?: string) => requestAppNavigation(() => { setMenu(null); const params = new URLSearchParams(searchParams.toString()); if (id) params.set("step", "basics"); else params.delete("step"); params.set("workspaceId", workspaceId); router.push(withLocale(`${id ? `/engagement/canvas/${id}` : "/engagement/canvas"}?${params.toString()}`, locale)); });
   const request = async (url: string, method: string, body: Record<string, unknown>) => {
     const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, workspaceId }) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error ?? "Canvas action failed.");
     return result as CanvasRecord;
   };
-  const runAction = async (action: () => Promise<void>) => {
+  const runAction = async (action: () => Promise<void>, refreshAfter = true) => {
     setBusy(true); setError("");
-    try { await action(); await refresh(); setMenu(null); }
+    try { await action(); if (refreshAfter) await refresh(); setMenu(null); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Canvas action failed."); }
     finally { setBusy(false); }
   };
-  const workspaceTemplates = useRows(modal === "templates" && !browserCanvasMode ? "canvas-templates" : null, workspaceId);
+  const workspaceTemplates = useRows(modal === "templates" ? "canvas-templates" : null, workspaceId);
   const [templateQuery, setTemplateQuery] = useState("");
-  const createCanvas = (selectedTemplate?: string, savedTemplate?: {id:string; name:string; description:string}) => void runAction(async () => {
+  const createCanvas = (selectedTemplate?: string, savedTemplate?: WorkspaceRow) => void runAction(async () => {
     const templateItem = savedTemplate ?? templates.find(item => item.id === selectedTemplate);
     const baseTitle = templateItem?.name ?? `New Canvas - ${new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`;
     let title = baseTitle;
     let suffix = 2;
     while (workspaceItems.some(item => item.name.toLowerCase() === title.toLowerCase() && item.status !== "Archived")) title = `${baseTitle} ${suffix++}`;
-    const result = browserCanvasMode ? createBrowserCanvas({ workspaceId, name: title, description: templateItem?.description ?? "", template: selectedTemplate }) : await request("/api/canvases", "POST", { name: title, description: templateItem?.description ?? "", template: selectedTemplate, templateId: savedTemplate?.id });
+    const input = { workspaceId, name: title, description: templateItem?.description ?? "", template: selectedTemplate };
+    const result = browserCanvasMode
+      ? savedTemplate ? createBrowserCanvasFromTemplate(savedTemplate, title, workspaceId) : createBrowserCanvas(input)
+      : await request("/api/canvases", "POST", { ...input, templateId: savedTemplate?.id });
     setModal(null);
     notify("Canvas draft created.");
     navigate(result.id);
-  });
+  }, false);
   const openEdit = (item: CanvasRecord) => { setName(item.name); setDescription(item.description); setDetailTags(item.tags); setEditingId(item.id); setModal("edit"); setMenu(null); };
   const saveDetails = () => void runAction(async () => {
-    const body = { name, description, tags: (editingId ? Boolean(getBrowserCanvas(editingId, workspaceId)) : browserCanvasMode) ? await resolveBrowserTags(detailTags, workspaceId) : detailTags };
-    const result = editingId ? getBrowserCanvas(editingId, workspaceId) ? patchBrowserCanvas(editingId, body, workspaceId) : await request(`/api/canvases/${editingId}`, "PATCH", { ...body, updatedAt: items.find(item => item.id === editingId)?.updatedAt }) : browserCanvasMode ? createBrowserCanvas({ workspaceId, ...body, template: template ?? undefined }) : await request("/api/canvases", "POST", { ...body, template: template ?? undefined });
+    const body = { name, description, tags: (editingId ? browserDraftIds.has(editingId) : browserCanvasMode) ? await resolveBrowserTags(detailTags, workspaceId) : detailTags };
+    const result = editingId ? browserDraftIds.has(editingId) ? patchBrowserCanvas(editingId, body, workspaceId) : await request(`/api/canvases/${editingId}`, "PATCH", { ...body, updatedAt: items.find(item => item.id === editingId)?.updatedAt }) : browserCanvasMode ? createBrowserCanvas({ workspaceId, ...body, template: template ?? undefined }) : await request("/api/canvases", "POST", { ...body, template: template ?? undefined });
     setModal(null); notify(editingId ? "Canvas details saved." : "Canvas created.");
     if (!editingId) navigate(result.id);
-  });
-  const duplicate = (item: CanvasRecord) => void runAction(async () => { if (getBrowserCanvas(item.id, workspaceId)) duplicateBrowserCanvas(item.id, workspaceId); else await request(`/api/canvases/${item.id}`, "POST", { action: "duplicate" }); notify("Canvas duplicated as a draft."); });
+  }, Boolean(editingId));
+  const duplicate = (item: CanvasRecord) => void runAction(async () => { if (browserDraftIds.has(item.id)) duplicateBrowserCanvas(item.id, workspaceId); else await request(`/api/canvases/${item.id}`, "POST", { action: "duplicate" }); notify("Canvas duplicated as a draft."); });
   const archive = (ids: string[]) => {
     if (!window.confirm(`Archive ${ids.length} Canvas${ids.length === 1 ? "" : "es"}? They will be hidden from the Draft view.`)) return;
-    void runAction(async () => { for (const id of ids) { if (getBrowserCanvas(id, workspaceId)) patchBrowserCanvas(id, { status: "Archived" }, workspaceId); else await request(`/api/canvases/${id}`, "PATCH", { status: "Archived" }); } setSelected([]); notify("Canvas archived."); });
+    void runAction(async () => { for (const id of ids) { if (browserDraftIds.has(id)) patchBrowserCanvas(id, { status: "Archived" }, workspaceId); else await request(`/api/canvases/${id}`, "PATCH", { status: "Archived" }); } setSelected([]); notify("Canvas archived."); });
   };
-  const toggleAlerts = (item: CanvasRecord) => void runAction(async () => { if (getBrowserCanvas(item.id, workspaceId)) patchBrowserCanvas(item.id, { alertsConfigured: !item.alertsConfigured }, workspaceId); else await request(`/api/canvases/${item.id}`, "PATCH", { alertsConfigured: !item.alertsConfigured }); notify(item.alertsConfigured ? "Canvas alert flag removed." : "Canvas alert flag configured."); });
+  const toggleAlerts = (item: CanvasRecord) => void runAction(async () => { if (browserDraftIds.has(item.id)) patchBrowserCanvas(item.id, { alertsConfigured: !item.alertsConfigured }, workspaceId); else await request(`/api/canvases/${item.id}`, "PATCH", { alertsConfigured: !item.alertsConfigured }); notify(item.alertsConfigured ? "Canvas alert flag removed." : "Canvas alert flag configured."); });
   const openBulkTags = () => {
     setBulkTags([]);setBulkMode("add");
     setMenu(menu === "bulkTags" ? null : "bulkTags");
   };
   const applyBulkTags = () => void runAction(async () => {
     const tags = await resolveBrowserTags(bulkTags, workspaceId);
-    const browserIds = selected.filter(id => Boolean(getBrowserCanvas(id, workspaceId)));
+    const browserIds = selected.filter(id => browserDraftIds.has(id));
     const serverIds = selected.filter(id => !browserIds.includes(id));
     if (serverIds.length) await request("/api/tags/resources", "POST", { resourceType: "canvas", ids: serverIds, tags, workspaceId, mode:bulkMode });
     if (browserIds.length) tagBrowserCanvases(browserIds, tags, workspaceId, bulkMode);
     notify("Canvas tags updated.");
   });
 
-  if (canvasId) {
-    const current = workspaceItems.find(item => item.id === canvasId);
-    if (loading) return <div className={styles.message}>Loading Canvas…</div>;
-    if (!current) return <div className={styles.message} role="alert">Canvas not found. <button onClick={() => navigate()}>Back to all Canvases</button></div>;
-    return <CanvasWizard key={`${workspaceId}:${canvasId}`} canvasId={canvasId} onBack={() => navigate()} onUpdated={() => void refresh()} locale={locale} notify={notify}/>;
-  }
-
   return <section className={styles.page} ref={listRoot}>
     {!browserCanvasMode&&<CanvasBrowserImport workspaceId={workspaceId} onImported={()=>void refresh()}/>}
-    <div className={styles.heading}><div><h1>Canvas <span className={styles.access}>Limited access</span></h1><p>Design and launch customer journeys with Canvas. Drag, drop, and connect messaging across channels to create seamless, automated experiences.</p>{browserCanvasMode && <p className={styles.storageNotice}>Demo drafts are saved in this browser only; they are not shared across devices.</p>}</div><div className={styles.headingActions}><CanvasListHelp onTour={()=>setModal("tour")}/><div className={styles.anchor} data-canvas-menu><button className={styles.primary} onClick={() => setMenu(menu === "create" ? null : "create")}>Create Canvas <ChevronDown size={16}/></button>{menu === "create" && <div className={styles.popover}><button disabled={busy} onClick={() => createCanvas()}><Plus size={16}/> Start a New Canvas</button><button onClick={() => { setModal("templates"); setMenu(null); }}><LayoutPanelLeft size={16}/> Use a Canvas Template</button></div>}</div></div></div>
+    <div className={styles.heading}><div><h1>Canvas <span className={styles.access}>Limited access</span></h1><p>Design and launch customer journeys with Canvas. Drag, drop, and connect messaging across channels to create seamless, automated experiences.</p>{browserCanvasMode && <p className={styles.storageNotice}>Demo drafts are saved in this browser only; they are not shared across devices.</p>}</div><div className={styles.headingActions}><CanvasListHelp onTour={()=>setModal("tour")}/><div className={styles.anchor} data-canvas-menu><button className={styles.primary} disabled={busy || loading} onClick={() => setMenu(menu === "create" ? null : "create")}>Create Canvas <ChevronDown size={16}/></button>{menu === "create" && <div className={styles.popover}><button disabled={busy} onClick={() => createCanvas()}><Plus size={16}/> Start a New Canvas</button><button onClick={() => { setModal("templates"); setMenu(null); }}><LayoutPanelLeft size={16}/> Use a Canvas Template</button></div>}</div></div></div>
     <div className={styles.toolbar}>{selected.length > 0 ? <div className={styles.bulk}><button className={styles.selectedCount} onClick={() => { setSelected([]); setMenu(null); }}>{selected.length} Selected <X size={14}/></button><button className={styles.outline} onClick={() => archive(selected)} disabled={busy}><Archive size={16}/> Archive</button><div className={styles.anchor} data-canvas-menu><button className={styles.outline} onClick={openBulkTags} disabled={busy} aria-expanded={menu === "bulkTags"}><Tag size={16}/> Tag as <ChevronDown size={15}/></button>{menu === "bulkTags" && <div className={`${styles.popover} ${styles.bulkTagPopover}`}><BulkTagModeSelect value={bulkMode} count={selected.length} change={mode=>{setBulkMode(mode);setBulkTags([]);}}/><TagPicker value={bulkTags} onChange={setBulkTags} locale={locale} allowCreate={bulkMode!=="remove"} context="bulk" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Add Tag"/><div className={styles.bulkTagActions}><button className={styles.primary} disabled={busy||(!bulkTags.length&&bulkMode!=="replace")} onClick={applyBulkTags}>{busy ? "Applying…" : "Apply tags"}</button></div></div>}</div></div> : <><div className={styles.statusFilter}><span>Status</span><TagSingleSelect label="Status" value={status} change={setStatus} options={canvasStatuses.map(value=>({id:value==='All Statuses'?'All':value,label:value}))}/></div><div className={styles.tagFilter}><span>Tags</span><TagPicker value={selectedTags} onChange={setSelectedTags} locale={locale} context="filter" resourceType="canvas" workspaceId={workspaceId} triggerLabel="Tags" placeholder="All Tags" showSelected={false} allowCreate={false} candidateNames={tagCandidates}/></div><div className={styles.anchor} data-canvas-menu><button className={styles.outline} aria-expanded={menu === "filters"} onClick={() => setMenu(menu === "filters" ? null : "filters")}><Filter size={17}/> Filters {activeFilterCount || ""}</button>{menu === "filters" && <div className={`${styles.popover} ${styles.filterPopover}`}>
 <label>Canvas experience<TagSingleSelect label="Canvas experience" value={filters.experience} change={value=>changeFilters({experience:value})} options={unique('experience').map(value=>({id:value,label:value}))}/></label>
 <label>Created by<TagSingleSelect label="Created by" searchable value={filters.createdBy} change={value=>changeFilters({createdBy:value})} options={unique('createdBy').map(value=>({id:value,label:value}))}/></label>
@@ -208,7 +231,7 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
     <div className={styles.chips}>{status !== "All" && <button onClick={() => setStatus("All")}>Status: {status} <X size={14}/></button>}{selectedTags.map(tag => <button key={tag} aria-label={`Remove tag filter ${tag}`} onClick={() => setSelectedTags(current => current.filter(name => name !== tag))}>Tag: {tag} <X size={14}/></button>)}{activeFilterCount > 0 && <button onClick={() => setFilters(defaultFilters)}>{activeFilterCount} more filter{activeFilterCount === 1 ? "" : "s"} <X size={14}/></button>}</div>
     <div className={styles.results}><strong>{visible.length} {visible.length === 1 ? "Result" : "Results"}</strong></div>
     {error && <p className={styles.error} role="alert">{error} <button onClick={() => void refresh()}>Retry</button></p>}
-    <div className={styles.tableWrap}><table><thead><tr><th><input type="checkbox" aria-label="Select all Canvas rows" checked={allSelected} onChange={event => setSelected(previous => event.target.checked ? [...new Set([...previous, ...rows.map(item => item.id)])] : previous.filter(id => !rows.some(item => item.id === id)))}/></th><th><button aria-label="Select to sort by Name in alphabetical order" onClick={() => changeSort("name")}>Name {sort === "name" ? direction === 1 ? "↑" : "↓" : "↕"}</button></th><th>Status</th>{columns.includes("description") && <th>Description</th>}{columns.includes("teams") && <th>Teams</th>}{columns.includes("lastEditedBy") && <th>Last edited by</th>}{columns.includes("lastEdited") && <th><button onClick={() => changeSort("updatedAt")}>Last edited {sort === "updatedAt" ? direction === 1 ? "↑" : "↓" : "↕"}</button></th>}{true && <th>Alerts Configured</th>}<th><span className={styles.srOnly}>Actions</span></th></tr></thead><tbody>{rows.map(item => <tr key={item.id}><td><input type="checkbox" aria-label={`Select Canvas ${item.name}`} checked={selected.includes(item.id)} onChange={event => setSelected(previous => event.target.checked ? [...previous, item.id] : previous.filter(id => id !== item.id))}/></td><td><button className={styles.nameButton} onClick={() => navigate(item.id)}>{item.name}</button>{item.tags.length > 0 && <small className={styles.tags}>{item.tags.map(tag=><span key={tag}>{tag}</span>)}</small>}</td><td><span className={`${styles.badge} ${item.status === "Draft" ? styles.draft : item.status === "Active" ? styles.active : ""}`}>{item.status}</span></td>{columns.includes("description") && <td className={styles.description}>{item.description || "—"}</td>}{columns.includes("teams") && <td>{item.team || "—"}</td>}{columns.includes("lastEditedBy") && <td>{item.lastEditedBy||"N/A"}</td>}{columns.includes("lastEdited") && <td>{canvasRelativeEdited(item.updatedAt,new Date(),locale)}</td>}{true && <td>{item.alertsConfigured ? "Yes" : "—"}</td>}<td className={styles.actionCell} data-canvas-menu><button className={styles.iconButton} aria-label={`Actions for ${item.name}`} onClick={() => setMenu(menu === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>{menu === item.id && <div className={`${styles.popover} ${styles.rowPopover}`}><button onClick={() => navigate(item.id)}>Edit</button><button onClick={() => archive([item.id])} disabled={busy}>Archive</button><button onClick={() => duplicate(item)} disabled={busy}>Duplicate</button><button disabled title="Custom alerts are not enabled for this workspace.">Manage custom alerts</button><button disabled={Boolean(getBrowserCanvas(item.id,workspaceId))} title={getBrowserCanvas(item.id,workspaceId)?"Browser-only drafts must be saved to the server before copying across workspaces.":undefined} onClick={()=>{setCopying(item);setTargetWorkspace('');setModal('copy');setMenu(null);}}>Copy to workspace</button></div>}</td></tr>)}</tbody></table>{!loading && rows.length === 0 && <div className={styles.empty}>No Canvases match these filters. <button onClick={() => { setStatus("All"); setSelectedTags([]); setQuery(""); setFilters(defaultFilters); }}>Clear filters</button></div>}{loading && <div className={styles.empty}>Loading Canvases…</div>}</div>
+    <div className={styles.tableWrap}><table><thead><tr><th><input type="checkbox" aria-label="Select all Canvas rows" checked={allSelected} onChange={event => setSelected(previous => event.target.checked ? [...new Set([...previous, ...rows.map(item => item.id)])] : previous.filter(id => !rows.some(item => item.id === id)))}/></th><th><button aria-label="Select to sort by Name in alphabetical order" onClick={() => changeSort("name")}>Name {sort === "name" ? direction === 1 ? "↑" : "↓" : "↕"}</button></th><th>Status</th>{columns.includes("description") && <th>Description</th>}{columns.includes("teams") && <th>Teams</th>}{columns.includes("lastEditedBy") && <th>Last edited by</th>}{columns.includes("lastEdited") && <th><button onClick={() => changeSort("updatedAt")}>Last edited {sort === "updatedAt" ? direction === 1 ? "↑" : "↓" : "↕"}</button></th>}{true && <th>Alerts Configured</th>}<th><span className={styles.srOnly}>Actions</span></th></tr></thead><tbody>{rows.map(item => <tr key={item.id}><td><input type="checkbox" aria-label={`Select Canvas ${item.name}`} checked={selected.includes(item.id)} onChange={event => setSelected(previous => event.target.checked ? [...previous, item.id] : previous.filter(id => id !== item.id))}/></td><td><button className={styles.nameButton} onClick={() => navigate(item.id)}>{item.name}</button>{item.tags.length > 0 && <small className={styles.tags}>{item.tags.map(tag=><span key={tag}>{tag}</span>)}</small>}</td><td><span className={`${styles.badge} ${item.status === "Draft" ? styles.draft : item.status === "Active" ? styles.active : ""}`}>{item.status}</span></td>{columns.includes("description") && <td className={styles.description}>{item.description || "—"}</td>}{columns.includes("teams") && <td>{item.team || "—"}</td>}{columns.includes("lastEditedBy") && <td>{item.lastEditedBy||"N/A"}</td>}{columns.includes("lastEdited") && <td>{canvasRelativeEdited(item.updatedAt,new Date(),locale)}</td>}{true && <td>{item.alertsConfigured ? "Yes" : "—"}</td>}<td className={styles.actionCell} data-canvas-menu><button className={styles.iconButton} aria-label={`Actions for ${item.name}`} onClick={() => setMenu(menu === item.id ? null : item.id)}><MoreHorizontal size={20}/></button>{menu === item.id && <div className={`${styles.popover} ${styles.rowPopover}`}><button onClick={() => navigate(item.id)}>Edit</button><button onClick={() => archive([item.id])} disabled={busy}>Archive</button><button onClick={() => duplicate(item)} disabled={busy}>Duplicate</button><button disabled title="Custom alerts are not enabled for this workspace.">Manage custom alerts</button><button disabled={browserDraftIds.has(item.id)} title={browserDraftIds.has(item.id)?"Browser-only drafts must be saved to the server before copying across workspaces.":undefined} onClick={()=>{setCopying(item);setTargetWorkspace('');setModal('copy');setMenu(null);}}>Copy to workspace</button></div>}</td></tr>)}</tbody></table>{!loading && rows.length === 0 && <div className={styles.empty}>No Canvases match these filters. <button onClick={() => { setStatus("All"); setSelectedTags([]); setQuery(""); setFilters(defaultFilters); }}>Clear filters</button></div>}{loading && <div className={styles.empty}>Loading Canvases…</div>}</div>
     <div className={styles.pagination}><span>Showing rows {visible.length ? (currentPage - 1) * pageSize + 1 : 0} - {Math.min(currentPage * pageSize, visible.length)} of {visible.length}</span><label>Rows per page:<select value={pageSize} onChange={event => setPageSize(Number(event.target.value))}>{[10, 20, 40, 60, 100].map(value => <option key={value}>{value}</option>)}</select></label><button aria-label="Previous page" disabled={currentPage <= 1} onClick={() => setPage(value => value - 1)}><ChevronLeft size={17}/></button><button aria-label={`Current Page, Page ${currentPage}`} aria-current="page">{currentPage}</button><button aria-label="Next page" disabled={currentPage >= pages} onClick={() => setPage(value => value + 1)}><ChevronRight size={17}/></button></div>
     <div className={styles.priorityLink}><button onClick={()=>setPriorityOpen(true)}>Priority Sorter</button></div>
     {priorityOpen&&<InAppPriorityManager priority="Medium" close={()=>setPriorityOpen(false)} saved={()=>void refresh()}/>}
@@ -216,12 +239,11 @@ export default function CanvasWorkspace({ locale, notify }: { locale: Locale; no
       <label>Find a template<input type="search" value={templateQuery} onChange={event => setTemplateQuery(event.target.value)} /></label>
       <h3>Starter templates</h3>
       {templates.filter(template => template.name.toLowerCase().includes(templateQuery.toLowerCase())).map(template => <button key={template.name} disabled={busy} onClick={() => createCanvas(template.id)}><strong>{template.name}</strong><span>{template.description}</span></button>)}
-      {!browserCanvasMode && <><h3>Workspace templates</h3>
+      <h3>Workspace templates</h3>
         {workspaceTemplates.loading && <p>Loading templates…</p>}
         {workspaceTemplates.error && <p role="alert">{workspaceTemplates.error}</p>}
         {workspaceTemplates.rows.filter(row => row.status !== "Archived" && row.name.toLowerCase().includes(templateQuery.toLowerCase())).map(row => <button key={row.id} disabled={busy} onClick={() => createCanvas(undefined, row)}><strong>{row.name}</strong><span>{row.description}</span></button>)}
         <a href={"/canvas-templates?" + new URLSearchParams({workspace: workspaceId, locale})}>Browse workspace templates</a>
-      </>}
       </div> : <form onSubmit={event => { event.preventDefault(); saveDetails(); }}><label>Name<input autoFocus required maxLength={120} value={name} onChange={event => setName(event.target.value)}/></label><label>Description<textarea value={description} onChange={event => setDescription(event.target.value)}/></label>{modal === "edit" && <TagPicker value={detailTags} onChange={setDetailTags} locale={locale} context="assignment" resourceType="canvas" workspaceId={workspaceId}/>}<div className={styles.dialogActions}><button type="button" className={styles.outline} onClick={() => setModal(null)}>Cancel</button><button className={styles.primary} disabled={busy || !name.trim()}>{busy ? "Saving…" : modal === "edit" ? "Save changes" : "Create Canvas"}</button></div></form>}</section></div>}
   </section>;
 }

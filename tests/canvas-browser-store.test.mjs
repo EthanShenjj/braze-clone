@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { deepEqual, equal, ok, throws } from "node:assert/strict";
-import { createBrowserCanvas, duplicateBrowserCanvas, getBrowserCanvas, listBrowserCanvases, patchBrowserCanvas, reconcileBrowserCanvasTags, resolveBrowserCanvasTagRenames, saveBrowserGraph, tagBrowserCanvases } from "../lib/canvas-browser-store.ts";
+import { createBrowserCanvas, createBrowserCanvasFromTemplate, duplicateBrowserCanvas, getBrowserCanvas, listBrowserCanvases, patchBrowserCanvas, reconcileBrowserCanvasTags, resolveBrowserCanvasTagRenames, saveBrowserGraph, tagBrowserCanvases } from "../lib/canvas-browser-store.ts";
 
 function storage() {
   const values = new Map();
@@ -9,6 +9,54 @@ function storage() {
     setItem: (key, value) => values.set(key, value),
   };
 }
+
+test("only the Vercel demo defaults to browser drafts, and explicit storage settings take precedence", async () => {
+  const keys = ["VERCEL", "NEXT_PUBLIC_CANVAS_BROWSER_STORAGE", "BRAZE_WORKSPACE_FEATURE_ACCESS", "BRAZE_WEBHOOK_ACCESS"];
+  const before = keys.map(key => process.env[key]);
+  const mode = async (name, config) => {
+    keys.forEach(key => delete process.env[key]);
+    Object.assign(process.env, config);
+    return (await import(`../next.config.ts?${name}`)).default.env.NEXT_PUBLIC_CANVAS_BROWSER_STORAGE;
+  };
+  try {
+    equal(await mode("local", {}), "false");
+    equal(await mode("demo", { VERCEL: "1" }), "true");
+    equal(await mode("roles", { VERCEL: "1", BRAZE_WORKSPACE_FEATURE_ACCESS: "[]" }), "false");
+    equal(await mode("webhook", { VERCEL: "1", BRAZE_WEBHOOK_ACCESS: "[]" }), "false");
+    equal(await mode("server", { VERCEL: "1", NEXT_PUBLIC_CANVAS_BROWSER_STORAGE: "false" }), "false");
+    equal(await mode("browser", { NEXT_PUBLIC_CANVAS_BROWSER_STORAGE: "true" }), "true");
+  } finally {
+    keys.forEach((key, index) => {
+      if (before[index] === undefined) delete process.env[key];
+      else process.env[key] = before[index];
+    });
+  }
+});
+
+test("workspace templates retain the graph and wizard in a scoped browser draft", () => {
+  storage();
+  const source = createBrowserCanvas({ workspaceId: "a", name: "Source", template: "payment" });
+  const { graph } = getBrowserCanvas(source.id, "a");
+  const template = { status: "Active", description: "Template", data: { graph, workspaceId: "a", wizard: source.wizard, tags: ["Demo"] } };
+  const draft = createBrowserCanvasFromTemplate(template, "New draft", "a");
+  deepEqual(draft.tags, ["Demo"]);
+  deepEqual(draft.wizard, source.wizard);
+  deepEqual(getBrowserCanvas(draft.id, "a").graph, graph);
+  throws(() => createBrowserCanvasFromTemplate(template, "Foreign", "b"), /workspace/);
+  throws(() => createBrowserCanvasFromTemplate({ ...template, status: "Archived" }, "Archived", "a"), /workspace/);
+  throws(() => saveBrowserGraph(draft.id, graph, "b"), /not found/);
+  saveBrowserGraph(draft.id, { nodes: [graph.nodes[0]], edges: [] }, "a");
+  equal(getBrowserCanvas(draft.id, "a").graph.nodes.length, 1);
+  equal(getBrowserCanvas(draft.id, "b"), null);
+});
+
+test("unreadable drafts are not silently replaced on a new create", () => {
+  storage();
+  const key = "braze-canvas-browser-drafts-v1";
+  localStorage.setItem(key, "broken");
+  throws(() => createBrowserCanvas({ name: "New" }), /could not be read/);
+  equal(localStorage.getItem(key), "broken");
+});
 
 test("browser Canvas drafts survive reads, edits, graph saves, and duplication", () => {
   storage();

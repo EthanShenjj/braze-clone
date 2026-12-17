@@ -1,5 +1,5 @@
 "use client";
-import { Modal, FormField, requestJson, type WorkspaceRow } from "./workspace-kit";
+import { Modal, FormField, requestJson, useRows, type WorkspaceRow } from "./workspace-kit";
 import { MessageApprovals } from "./message-approvals";
 import FrequencyCappingControls from "./frequency-capping-controls";
 import { canvasMessageChannels, canvasRateChannel } from "@/lib/canvas-message-channels";
@@ -9,7 +9,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Plus, X } from "lucide-react";
 import type { CanvasRecord } from "@/lib/braze-store";
 import { browserCanvasMode, getBrowserCanvas, patchBrowserCanvas, reconcileBrowserCanvasTags, resolveBrowserCanvasTagRenames } from "@/lib/canvas-browser-store";
-import { initialCanvasGraph, isCanvasGraph, type CanvasGraph } from "@/lib/canvas-model";
+import { initialCanvasGraph, isCanvasGraph, type CanvasGraph, type CanvasRun } from "@/lib/canvas-model";
 import { canvasStepLabels, canvasSteps, canvasWizardIssues, defaultCanvasWizard, normalizeCanvasWizard, canvasCompanyTimeZone, canvasEntryTimeZone, canvasAudienceGroups, isCanvasProfileFilter, type CanvasAudienceGroup, type CanvasFilter, type CanvasStep, type CanvasWizardConfig } from "@/lib/canvas-wizard-model";
 import type { AudienceRule } from "@/lib/campaign-shared";
 import type { CampaignFormCapabilities } from "@/lib/campaign-audience-model";
@@ -51,9 +51,32 @@ export function CanvasWizardFooter({step,saving,dirty,go,save,stepper}:{step:Can
  return <div className={styles.footer}><button className={styles.outline} style={arrow} aria-label="Back" disabled={step==='basics'||saving} onClick={()=>go(canvasSteps[canvasSteps.indexOf(step)-1])}><ChevronLeft size={18}/></button><div>{stepper}<div className={styles.footerButtons}><button className={styles.outline} style={arrow} aria-label="Forward" disabled={step==='summary'||saving} onClick={()=>go(canvasSteps[canvasSteps.indexOf(step)+1])}><ChevronRight size={18}/></button><button className={styles.outline} disabled={!dirty||saving} onClick={save}>{saving?'Saving…':'Save'}</button></div></div></div>;
 }
 
+export async function loadCanvasDraft(canvasId: string, workspaceId: string, signal: AbortSignal) {
+  const local = browserCanvasMode ? getBrowserCanvas(canvasId, workspaceId) : null;
+  if (local) return { ...local, updatedAt: local.canvas.updatedAt, runs: [], browserDraft: true };
+
+  const url = `/api/canvases/${encodeURIComponent(canvasId)}?workspaceId=${encodeURIComponent(workspaceId)}`;
+  const response = await fetch(url, { signal, cache: "no-store" }).catch(() => {
+    throw new Error("Could not load Canvas. Check your connection and try again.");
+  });
+  if (response.status === 404) {
+    const hint = browserCanvasMode ? " Open browser drafts in the original browser and profile." : "";
+    throw new Error("Canvas not found in this workspace." + hint);
+  }
+  if (response.status === 401) throw new Error("Sign in to view this Canvas.");
+  if (response.status === 403) throw new Error("You don’t have permission to view this Canvas.");
+  if (!response.ok) throw new Error(`Could not load Canvas (HTTP ${response.status}). Please try again.`);
+  const result = await response.json().catch(() => null);
+  if (!result?.canvas || result.canvas.id !== canvasId || (result.canvas.workspaceId ?? "local") !== workspaceId) {
+    throw new Error("Could not load Canvas. The response does not match this Canvas and workspace.");
+  }
+  return { canvas: result.canvas as CanvasRecord, graph: result.graph, updatedAt: result.updatedAt,
+    runs: Array.isArray(result.runs) ? result.runs as CanvasRun[] : [], browserDraft: false };
+}
+
 type TemplateEditor = {row?: WorkspaceRow; workspaceId: string; save: (payload: Partial<WorkspaceRow>, row?: WorkspaceRow) => Promise<WorkspaceRow>};
-export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdated, template }: {
-  canvasId: string; locale: Locale; notify: (message: string) => void; onBack: () => void; onUpdated: () => void; template?: TemplateEditor;
+export default function CanvasWizard({ canvasId, locale, notify, onBack, template }: {
+  canvasId: string; locale: Locale; notify: (message: string) => void; onBack: () => void; template?: TemplateEditor;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -75,7 +98,10 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
   const templateData = template?.row?.data;
   if (template && !templateStart.current) templateStart.current = isCanvasGraph(templateData?.graph) ? templateData.graph :
     {nodes: [structuredClone(initialCanvasGraph.nodes[0])], edges: []};
-  const [segments, setSegments] = useState<Segment[]>([]);
+  const segmentList = useRows(step === "audience" ? "segments" : null, workspaceId);
+  const segments = (segmentList.rows ?? []).filter(row => String(row.data?.workspaceId ?? "local") === workspaceId);
+  const [runs, setRuns] = useState<CanvasRun[]>([]);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const updatedAtRef = useRef<string | null>(null);
   const graphSaveRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -94,28 +120,26 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);setError('');setCanvas(null);setBaseline('');setGraphDirty(false);graphSaveRef.current=null;
-    const local = browserCanvasMode ? getBrowserCanvas(canvasId, workspaceId) : null;
-    void Promise.all([
-      template ? Promise.resolve({canvas: {
+    const draft = template ? Promise.resolve({canvas: {
         id: canvasId, name: template.row?.name ?? "", description: template.row?.description ?? "", tags: templateData?.tags ?? [],
         wizard: normalizeCanvasWizard(templateData?.wizard), status: "Draft", workspaceId, updatedAt: template.row?.updatedAt ?? "",
-      }, graph: templateStart.current, updatedAt: template.row?.updatedAt ?? null}) : local ? Promise.resolve({ canvas: local.canvas, graph: local.graph, updatedAt: local.canvas.updatedAt }) : fetch(`/api/canvases/${encodeURIComponent(canvasId)}?workspaceId=${encodeURIComponent(workspaceId)}`, { signal: controller.signal }).then(response => { if (!response.ok) throw new Error("Canvas not found."); return response.json(); }),
-      fetch(`/api/resources/segments?workspaceId=${encodeURIComponent(workspaceId)}`, { signal: controller.signal }).then(response => response.json()),
-    ]).then(([result, segmentResult]) => {
+      }, graph: templateStart.current, updatedAt: template.row?.updatedAt ?? null, runs: [], browserDraft: false})
+      : loadCanvasDraft(canvasId, workspaceId, controller.signal);
+    void draft.then(result => {
       if (controller.signal.aborted) return;
       const record = result.canvas as CanvasRecord;
-      if ((record.workspaceId ?? "local") !== workspaceId) throw new Error("Canvas not found in this workspace.");
+      if (!isCanvasGraph(result.graph)) throw new Error("The saved Canvas graph is invalid.");
       const config = normalizeCanvasWizard(record.wizard);
-      setBrowserDraft(Boolean(local));
+      setBrowserDraft(result.browserDraft);
+      setRuns(result.runs);
       setCanvas(record); setName(record.name); setDescription(record.description); setTags(record.tags);
-      setWizard(config); setGraph(result.graph ?? structuredClone(initialCanvasGraph));
+      setWizard(config); setGraph(result.graph);
       setUpdatedAt(result.updatedAt); updatedAtRef.current = result.updatedAt;
       setBaseline(JSON.stringify({ name: record.name, description: record.description, tags: record.tags, wizard: config }));
-      setSegments(Array.isArray(segmentResult.data) ? segmentResult.data.filter((segment:{data?:Record<string,unknown>})=>String(segment.data?.workspaceId??"local")===workspaceId) : []);
       setLoading(false);
     }).catch(cause => { if (!controller.signal.aborted) { setError(cause instanceof Error ? cause.message : "Could not load Canvas."); setLoading(false); } });
     return () => controller.abort();
-  }, [canvasId, workspaceId]);
+  }, [canvasId, workspaceId, loadAttempt]);
 
   useEffect(()=>{const controller=new AbortController();setWorkspaceLimits(null);setLimitsError('');void fetch(`/api/resources/messaging-rate-limits?workspaceId=${encodeURIComponent(workspaceId)}`,{signal:controller.signal}).then(async response=>{const result=await response.json();if(!response.ok)throw Error(result.error??'Could not load workspace messaging rate limits.');const resource=(result.data??[]).find((item:{data?:Record<string,unknown>;status?:string})=>item.status==='Active'&&String(item.data?.workspaceId??'local')===workspaceId);setWorkspaceLimits({enforce:resource?.data?.enforce===true,maxPerMinute:Number(resource?.data?.maxPerMinute)||undefined,maxPerDay:Number(resource?.data?.maxPerDay)||undefined});}).catch(cause=>{if(!controller.signal.aborted)setLimitsError(cause instanceof Error?cause.message:'Could not load workspace messaging rate limits.');});return()=>controller.abort();},[workspaceId]);
 
@@ -195,10 +219,10 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
       const record=result.record,normalized=normalizeCanvasWizard(record.wizard);
       setCanvas(record);setName(current=>current===name?record.name:current);setDescription(current=>current===description?record.description:current);setWizard(current=>JSON.stringify(current)===JSON.stringify(wizard)?normalized:current);setTags(current=>JSON.stringify(current)===JSON.stringify(tags)?record.tags:current);setUpdatedAt(record.updatedAt);updatedAtRef.current=record.updatedAt;
       setBaseline(JSON.stringify({name:record.name,description:record.description,tags:record.tags,wizard:normalized}));
-      onUpdated(); notify("Canvas draft saved."); return true;
+      notify("Canvas draft saved."); return true;
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Canvas save failed."); return false; }
     finally { setSaving(false); }
-  }, [canvasId, name, description, tags, wizard, browserDraft, notify, onUpdated, workspaceId,baseline,dirty,graphDirty]);
+  }, [canvasId, name, description, tags, wizard, browserDraft, notify, workspaceId,baseline,dirty,graphDirty]);
   const graphChanged=useCallback((next:CanvasGraph,changed:boolean)=>{setGraph(next);setGraphDirty(changed);},[]);
   const go = async (next: CanvasStep) => {
     if(next===step)return;
@@ -220,7 +244,8 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
       if (!response.ok) throw new Error(result.error ?? "Canvas launch failed.");
       const refreshed = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}?workspaceId=${encodeURIComponent(workspaceId)}`).then(response => response.json());
       if (refreshed.canvas){setCanvas(refreshed.canvas);setUpdatedAt(refreshed.updatedAt);updatedAtRef.current=refreshed.updatedAt;}
-      notify(`Canvas activated${Number.isFinite(result.entered)?`: ${result.entered} users entered.`:'.'}`); onUpdated();
+      if (Array.isArray(refreshed.runs)) setRuns(refreshed.runs);
+      notify(`Canvas activated${Number.isFinite(result.entered)?`: ${result.entered} users entered.`:'.'}`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Canvas launch failed."); }
     finally { setLaunching(false); }
   };
@@ -243,7 +268,11 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
   const stepper = <nav className={styles.stepper} aria-label="Canvas creation steps">{canvasSteps.map((item, index) => <button key={item} className={`${styles.step} ${item === step ? styles.current : ""}`} onClick={() => void go(item)} aria-current={item === step ? "step" : undefined}><span>{index + 1}</span>{canvasStepLabels[item]}</button>)}</nav>;
 
   if (loading) return <div className={styles.message}>Loading Canvas…</div>;
-  if (!canvas) return <div className={styles.message} role="alert">{error || "Canvas not found."} <button onClick={onBack}>Back to all Canvases</button></div>;
+  if (!canvas) return <div className={styles.message} role="alert">
+    {error || "Could not load Canvas."}
+    <button onClick={() => setLoadAttempt(attempt => attempt + 1)}>Retry</button>
+    <button onClick={onBack}>Back to all Canvases</button>
+  </div>;
   return <section className={styles.page} data-step={step}>
     <div className={styles.topline}><button onClick={() => {if (!(dirty || graphDirty) || window.confirm("Discard unsaved changes?")) onBack();}}>{template ? "Canvas templates" : "Canvas"}</button><span>›</span><strong>{canvas.name ? `Edit ${canvas.name}` : "New Canvas template"}</strong>{!template && !browserDraft && <button className="secondary small" onClick={() => setTemplateName(name + " template")}>Save as template</button>}<button className={styles.close} aria-label="Close Canvas" onClick={onBack}><X size={17}/></button></div>
     <div className={styles.access}>Limited access</div>
@@ -257,10 +286,11 @@ export default function CanvasWizard({ canvasId, locale, notify, onBack, onUpdat
     {error && <div className={styles.error} role="alert">{error}</div>}
     {step === "basics" && <div className={styles.card}><h2>Set Up Canvas Details</h2><label className={styles.field}>Canvas Name<input value={name} maxLength={120} onChange={event => setName(event.target.value)} aria-label="Canvas Name"/></label>{description || tagOpen ? <label className={styles.field}>Description<textarea value={description} onChange={event => setDescription(event.target.value)}/></label> : <button className={styles.addLink} onClick={() => setTagOpen(true)}><Plus size={18}/> Add description</button>}<TagPicker value={tags} onChange={setTags} locale={locale} context="assignment" resourceType="canvas" workspaceId={workspaceId}/><CanvasBrief workspaceId={workspaceId} value={wizard.brief} change={brief=>patchWizard({brief})}/>{!template&&<><hr/><label className={styles.field}>Canvas ID<div className={styles.copyField}><input readOnly value={canvasId}/><button onClick={() => void copyId()}><Copy size={17}/> Copy</button></div></label><p className={styles.hint}>This is the unique key for this Canvas. Use it to identify which Canvas to send in a request to the Canvas Trigger API.</p></>}<hr/><CanvasConversions events={wizard.conversionEvents} change={conversionEvents=>patchWizard({conversionEvents})} locked={canvas.status==='Active'} workspaceId={workspaceId} graph={graph}/></div>}
     {step === "entrySchedule" && <EntryScheduleStep canvasId={canvasId} workspaceId={workspaceId} config={wizard.entry} onChange={patchEntry} onCopy={() => void copyId()}/>}
+    {step === "audience" && segmentList.error && <div className={styles.error} role="alert">Could not load segments. <button onClick={() => void segmentList.reload()}>Retry</button></div>}
     {step === "audience" && <AudienceStep config={wizard.audience} onChange={patchAudience} segments={segments} workspaceId={workspaceId}/>}
     {step === "sendSettings" && <SendSettingsStep workspaceId={workspaceId} config={wizard.send} onChange={patchSend}/>}
-    {step === "build" && <div className={styles.build}><div className={styles.buildHead} hidden={searchParams.get("initialConditionsCollapsed")!=="false"}><div><button onClick={()=>void go("basics")}>Edit</button><h2>{canvas.name}</h2><p>{canvas.description || "No description"}</p><TagPicker value={tags} onChange={setTags} locale={locale} context="assignment" resourceType="canvas" workspaceId={workspaceId}/>{!template&&searchParams.get("initialConditionsCollapsed")==="false"&&<CanvasChangeSummary workspaceId={workspaceId} canvasId={canvasId} current={{name,description,tags,graph,wizard}}/>}</div><div><strong>Send Settings</strong><ul style={{paddingLeft:17,marginTop:10,fontSize:12,lineHeight:1.7}}><li>{wizard.send.rateEnabled?wizard.send.rateMode==='shared'?`Messages are limited to ${wizard.send.ratePerMinute.toLocaleString()} per minute.`:`Channel rate limits: ${wizard.send.channelLimits.map(limit=>`${limit.channel} ${limit.perMinute.toLocaleString()}/minute`).join(', ')}`:'No limitations on the rate at which users will receive messages.'}</li><li>{limitsError?'Workspace Messaging Rate Limits unavailable':workspaceLimits?`Workspace Messaging Rate Limits ${workspaceLimits.enforce?'ON':'OFF'}${workspaceLimits.enforce&&workspaceLimits.maxPerMinute?`: ${workspaceLimits.maxPerMinute.toLocaleString()} per minute`:''}`:'Loading Workspace Messaging Rate Limits…'}</li><li>Quiet hours {wizard.send.quietEnabled?'ON':'OFF'}</li></ul><button onClick={() => void go("sendSettings")}>Edit</button></div><div><strong>Conversion Events</strong><span>{wizard.conversionEvents.length ? wizard.conversionEvents.map(item => item.type).join(", ") : "No conversion events"}</span><button onClick={() => void go("basics")}>Edit</button></div></div><LiveCanvas key={`${workspaceId}:${canvasId}`} templateGraph={template ? templateStart.current : undefined} saveTemplateGraph={template ? saveTemplate : undefined} workspaceId={workspaceId} canvasId={canvasId} canvasName={canvas.name} onBack={onBack} locale={locale} notify={notify} wizard={wizard} embedded metadataDirty={dirty} onBeforeTest={()=>save(true)} onGraphChange={graphChanged} parentSaving={saving} detailsExpanded={searchParams.get("initialConditionsCollapsed")==="false"} onToggleDetails={()=>{const params=new URLSearchParams(searchParams.toString());params.set("initialConditionsCollapsed",searchParams.get("initialConditionsCollapsed")==="false"?"true":"false");router.replace(`${pathname}?${params}`);}} onSave={()=>void (template ? graphSaveRef.current?.() : save(true))} onContinue={()=>void go("summary")} changeBrief={brief=>patchWizard({brief})} revision={updatedAt} saveRef={graphSaveRef} onSaved={(nextGraph, timestamp) => { setGraph(nextGraph);setGraphDirty(false);setCanvas(current=>current?{...current,updatedAt:timestamp}:current); setUpdatedAt(timestamp); updatedAtRef.current = timestamp; }}/></div>}
-    {step === "summary" && <div className={styles.card}><h2>Review Canvas Summary</h2><p>Review your configuration before launching this Canvas.</p>{issues.length ? <div className={styles.reviewError}><strong>Please resolve all errors.</strong><button onClick={() => setErrorsOpen(value => !value)}>{errorsOpen ? "Hide Error Details" : "View Error Details"}</button>{errorsOpen && issues.map((issue, index) => <div key={`${issue.step}-${index}`}><b>{issue.title}</b><span>{issue.detail}</span><button onClick={() => void go(issue.step)}>Edit {canvasStepLabels[issue.step]}</button></div>)}</div> : <div className={styles.reviewOkay}><Check size={17}/> All configuration checks passed.</div>}{(["basics", "entrySchedule", "audience", "sendSettings", "build"] as CanvasStep[]).map(item => <div className={styles.summarySection} key={item}><h3>{item === "basics" ? "Conversion Events" : item === "audience" ? "Target Audience" : canvasStepLabels[item]}</h3><button onClick={() => void go(item)}>{item === "build" ? "Edit Build Canvas" : "View Details"}</button><p>{item === "basics" ? wizard.conversionEvents.length ? wizard.conversionEvents.map(event => `${event.type} within ${event.deadline} ${event.unit.toLowerCase()}`).join(" · ") : "No conversion events selected" : item === "entrySchedule" ? wizard.entry.type === "scheduled" ? `Scheduled · ${wizard.entry.timing === "immediate" ? "as soon as launched" : wizard.entry.frequency || "frequency not selected"}` : wizard.entry.type === "action" ? `Action-Based · ${wizard.entry.triggers.length} trigger(s)` : "API-Triggered" : item === "audience" ? `${wizard.audience.segmentIds.length} segment(s), ${canvasAudienceGroups(wizard.audience).filter(group => !group.exclude).reduce((sum, group) => sum + group.rules.length, 0)} filter(s) · ${wizard.audience.reentryEnabled ? "Re-entry enabled" : "No re-entry"}` : item === "sendSettings" ? `${wizard.send.subscriptionMode === "all" ? "All users" : wizard.send.subscriptionMode === "opted_in_only" ? "Opted-in only" : "Subscribed or opted in"} · ${wizard.send.quietEnabled ? "Quiet hours enabled" : "No quiet hours"}` : `${graph.nodes.filter(node => node.kind !== "entry").length} step(s) configured`}</p></div>)}{!template && <><MessageApprovals entity="canvas" id={canvasId} workspaceId={workspaceId} revision={updatedAt ?? ""} dirty={dirty || graphDirty} onGate={setApprovalBlocked}/><div className={styles.launchBar}><button className={styles.primary} disabled={approvalBlocked || browserDraft || issues.length > 0 || saving || launching} onClick={() => void launch()}>{launching ? "Launching…" : "Launch Canvas"}</button><small>{browserDraft ? "Unavailable for browser-only drafts." : "Activation enrolls eligible users and runs configured steps. Sending follows workspace delivery settings."}</small></div></>}{template && <button className={styles.primary} disabled={saving} onClick={() => void saveTemplate()}>Save template</button>}</div>}
+    {step === "build" && <div className={styles.build}><div className={styles.buildHead} hidden={searchParams.get("initialConditionsCollapsed")!=="false"}><div><button onClick={()=>void go("basics")}>Edit</button><h2>{canvas.name}</h2><p>{canvas.description || "No description"}</p><TagPicker value={tags} onChange={setTags} locale={locale} context="assignment" resourceType="canvas" workspaceId={workspaceId}/>{!template&&searchParams.get("initialConditionsCollapsed")==="false"&&<CanvasChangeSummary workspaceId={workspaceId} canvasId={canvasId} current={{name,description,tags,graph,wizard}}/>}</div><div><strong>Send Settings</strong><ul style={{paddingLeft:17,marginTop:10,fontSize:12,lineHeight:1.7}}><li>{wizard.send.rateEnabled?wizard.send.rateMode==='shared'?`Messages are limited to ${wizard.send.ratePerMinute.toLocaleString()} per minute.`:`Channel rate limits: ${wizard.send.channelLimits.map(limit=>`${limit.channel} ${limit.perMinute.toLocaleString()}/minute`).join(', ')}`:'No limitations on the rate at which users will receive messages.'}</li><li>{limitsError?'Workspace Messaging Rate Limits unavailable':workspaceLimits?`Workspace Messaging Rate Limits ${workspaceLimits.enforce?'ON':'OFF'}${workspaceLimits.enforce&&workspaceLimits.maxPerMinute?`: ${workspaceLimits.maxPerMinute.toLocaleString()} per minute`:''}`:'Loading Workspace Messaging Rate Limits…'}</li><li>Quiet hours {wizard.send.quietEnabled?'ON':'OFF'}</li></ul><button onClick={() => void go("sendSettings")}>Edit</button></div><div><strong>Conversion Events</strong><span>{wizard.conversionEvents.length ? wizard.conversionEvents.map(item => item.type).join(", ") : "No conversion events"}</span><button onClick={() => void go("basics")}>Edit</button></div></div><LiveCanvas key={`${workspaceId}:${canvasId}`} initialGraph={graph} initialRuns={runs} browserDraft={browserDraft || Boolean(template)} saveTemplateGraph={template ? saveTemplate : undefined} workspaceId={workspaceId} canvasId={canvasId} canvasName={canvas.name} onBack={onBack} locale={locale} notify={notify} wizard={wizard} embedded metadataDirty={dirty} onBeforeTest={()=>save(true)} onGraphChange={graphChanged} parentSaving={saving} detailsExpanded={searchParams.get("initialConditionsCollapsed")==="false"} onToggleDetails={()=>{const params=new URLSearchParams(searchParams.toString());params.set("initialConditionsCollapsed",searchParams.get("initialConditionsCollapsed")==="false"?"true":"false");router.replace(`${pathname}?${params}`);}} onSave={()=>void (template ? graphSaveRef.current?.() : save(true))} onContinue={()=>void go("summary")} changeBrief={brief=>patchWizard({brief})} revision={updatedAt} saveRef={graphSaveRef} onSaved={(nextGraph, timestamp) => { setGraph(nextGraph);setGraphDirty(false);setCanvas(current=>current?{...current,updatedAt:timestamp}:current); setUpdatedAt(timestamp); updatedAtRef.current = timestamp; }}/></div>}
+    {step === "summary" && <div className={styles.card}><h2>Review Canvas Summary</h2><p>Review your configuration before launching this Canvas.</p>{issues.length ? <div className={styles.reviewError}><strong>Please resolve all errors.</strong><button onClick={() => setErrorsOpen(value => !value)}>{errorsOpen ? "Hide Error Details" : "View Error Details"}</button>{errorsOpen && issues.map((issue, index) => <div key={`${issue.step}-${index}`}><b>{issue.title}</b><span>{issue.detail}</span><button onClick={() => void go(issue.step)}>Edit {canvasStepLabels[issue.step]}</button></div>)}</div> : <div className={styles.reviewOkay}><Check size={17}/> All configuration checks passed.</div>}{(["basics", "entrySchedule", "audience", "sendSettings", "build"] as CanvasStep[]).map(item => <div className={styles.summarySection} key={item}><h3>{item === "basics" ? "Conversion Events" : item === "audience" ? "Target Audience" : canvasStepLabels[item]}</h3><button onClick={() => void go(item)}>{item === "build" ? "Edit Build Canvas" : "View Details"}</button><p>{item === "basics" ? wizard.conversionEvents.length ? wizard.conversionEvents.map(event => `${event.type} within ${event.deadline} ${event.unit.toLowerCase()}`).join(" · ") : "No conversion events selected" : item === "entrySchedule" ? wizard.entry.type === "scheduled" ? `Scheduled · ${wizard.entry.timing === "immediate" ? "as soon as launched" : wizard.entry.frequency || "frequency not selected"}` : wizard.entry.type === "action" ? `Action-Based · ${wizard.entry.triggers.length} trigger(s)` : "API-Triggered" : item === "audience" ? `${wizard.audience.segmentIds.length} segment(s), ${canvasAudienceGroups(wizard.audience).filter(group => !group.exclude).reduce((sum, group) => sum + group.rules.length, 0)} filter(s) · ${wizard.audience.reentryEnabled ? "Re-entry enabled" : "No re-entry"}` : item === "sendSettings" ? `${wizard.send.subscriptionMode === "all" ? "All users" : wizard.send.subscriptionMode === "opted_in_only" ? "Opted-in only" : "Subscribed or opted in"} · ${wizard.send.quietEnabled ? "Quiet hours enabled" : "No quiet hours"}` : `${graph.nodes.filter(node => node.kind !== "entry").length} step(s) configured`}</p></div>)}{!template && <>{!browserDraft && <MessageApprovals entity="canvas" id={canvasId} workspaceId={workspaceId} revision={updatedAt ?? ""} dirty={dirty || graphDirty} onGate={setApprovalBlocked}/>}<div className={styles.launchBar}><button className={styles.primary} disabled={approvalBlocked || browserDraft || issues.length > 0 || saving || launching} onClick={() => void launch()}>{launching ? "Launching…" : "Launch Canvas"}</button><small>{browserDraft ? "Unavailable for browser-only drafts." : "Activation enrolls eligible users and runs configured steps. Sending follows workspace delivery settings."}</small></div></>}{template && <button className={styles.primary} disabled={saving} onClick={() => void saveTemplate()}>Save template</button>}</div>}
     {step !== "build" && <CanvasWizardFooter step={step} saving={saving} dirty={dirty} go={next=>void go(next)} save={()=>void (template ? saveTemplate() : save())} stepper={stepper}/>}
   </section>;
 }

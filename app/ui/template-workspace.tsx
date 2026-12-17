@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Plus, Save } from "lucide-react";
 import type { Locale } from "@/lib/i18n";
 import { isCanvasGraph, type CanvasGraph } from "@/lib/canvas-model";
+import { browserCanvasMode, createBrowserCanvasFromTemplate } from "@/lib/canvas-browser-store";
 import { variantsFor } from "@/lib/in-app-model";
 import { normalizeWebhookVariants } from "@/lib/webhook-model";
 import { EmailMessageEditor, type EmailCampaignLike, type SavePatch } from "./email-dnd-editor";
@@ -22,7 +23,10 @@ export default function TemplateWorkspace({ page, locale, workspaceId="local", n
     setBusy(true); setError("");
     try {
       if (page === "canvas-templates") {
-        const canvas = await requestJson<{ id: string }>("/api/canvases", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: `${row.name} Canvas`,workspaceId,templateId:row.id }) });
+        const name = `${row.name} Canvas`;
+        const canvas = browserCanvasMode
+          ? createBrowserCanvasFromTemplate(row, name, workspaceId)
+          : await requestJson<{ id: string }>("/api/canvases", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, workspaceId, templateId: row.id }) });
         window.location.assign(`/engagement/canvas/${canvas.id}?workspaceId=${encodeURIComponent(workspaceId)}`); return;
       }
       const channel = channelFor[page];
@@ -36,7 +40,7 @@ export default function TemplateWorkspace({ page, locale, workspaceId="local", n
   };
   if (editing && page === "canvas-templates") return <CanvasWizard key={editing === "new" ? "new" : editing.id}
     canvasId={editing === "new" ? "new-template" : editing.id} locale={locale} notify={notify}
-    template={{workspaceId, row: editing === "new" ? undefined : editing, save: store.save}} onBack={() => setEditing(null)} onUpdated={() => {}} />;
+    template={{workspaceId, row: editing === "new" ? undefined : editing, save: store.save}} onBack={() => setEditing(null)} />;
   if (editing) return <TemplateDetail key={editing === "new" ? "new" : editing.id} page={page} locale={locale} workspaceId={templateWorkspace} existing={editing === "new" ? undefined : editing} save={store.save} onClose={() => setEditing(null)} notify={notify}/>;
   return <WorkspacePage title={workspaceTitle(page)} description={page === "canvas-templates" ? "Save and reuse complete journey graphs." : page === "email-link-templates" ? "Manage reusable link destinations and tracking parameters." : `Create reusable ${channelFor[page] ?? "message"} designs and apply them to new campaign drafts.`} actions={<button className="primary" onClick={() => setEditing("new")}><Plus size={15}/> Create template</button>}>
     {error && <Notice error>{error}</Notice>}<ResourceTable name="templates" rows={store.rows} columns={[{ key: "category", label: "Category" }, { key: "editor", label: "Editor" }]} loading={store.loading} error={store.error} onReload={() => void store.reload()} onOpen={setEditing} actions={row => <>{page === "canvas-templates" && <><button className="secondary small" onClick={() => setPreviewGraph(row)}>Preview</button>

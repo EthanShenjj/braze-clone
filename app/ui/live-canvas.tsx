@@ -6,11 +6,11 @@ import { canvasAudienceGroups } from "@/lib/canvas-wizard-model";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Activity, Bot, ChevronDown, ChevronLeft, ChevronUp, Clock3, ExternalLink, Flag, Gauge, GitBranch, Mail, MousePointerClick, Plus, Send, Settings2, Shuffle, Sparkles, Users, WandSparkles, X } from "lucide-react";
-import { type CanvasGraph, type CanvasNode, type CanvasNodeKind, type CanvasRun, initialCanvasGraph, isCanvasGraph, validateCanvasGraph } from "@/lib/canvas-model";
+import { type CanvasGraph, type CanvasNode, type CanvasNodeKind, type CanvasRun, initialCanvasGraph, validateCanvasGraph } from "@/lib/canvas-model";
 import { defaultCanvasWizard, type CanvasWizardConfig } from "@/lib/canvas-wizard-model";
 import { formatDate, formatNumber, normalizeLocale, type Locale } from "@/lib/i18n";
 import { registerUnsavedNavigation } from "@/lib/unsaved-navigation";
-import { browserCanvasMode, getBrowserCanvas, saveBrowserGraph } from "@/lib/canvas-browser-store";
+import { saveBrowserGraph } from "@/lib/canvas-browser-store";
 import styles from "./flow-canvas.module.css";
 import { CanvasStepPriority } from "./canvas-step-priority";
 import {canvasMessageConfigs, canvasMessageStepConfig} from "@/lib/canvas-message-channels";
@@ -38,7 +38,7 @@ const fingerprint=(value:unknown)=>JSON.stringify(ordered(value));
 function savedFingerprint(value:string){try{return fingerprint(JSON.parse(value));}catch{return value;}}
 export async function persistCanvasGraph({canvasId,workspaceId,graph,savedGraph,updatedAt,browserDraft=false}:{canvasId:string;workspaceId:string;graph:CanvasGraph;savedGraph:string;updatedAt:string|null;browserDraft?:boolean}):Promise<{changed:boolean;updatedAt:string|null}>{
  if(fingerprint(graph)===savedFingerprint(savedGraph))return{changed:false,updatedAt};
- if(browserDraft){if(!getBrowserCanvas(canvasId,workspaceId))throw Error('Canvas not found in this workspace.');return{changed:true,updatedAt:saveBrowserGraph(canvasId,graph)};}
+ if(browserDraft)return{changed:true,updatedAt:saveBrowserGraph(canvasId,graph,workspaceId)};
  const response=await fetch(`/api/canvases/${encodeURIComponent(canvasId)}/graph?workspaceId=${encodeURIComponent(workspaceId)}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({graph,updatedAt,workspaceId})}),result=await response.json();
  if(!response.ok)throw Error(result.error??'Canvas save failed.');return{changed:true,updatedAt:result.updatedAt};
 }
@@ -75,20 +75,22 @@ function arrangeLegacyGraph(graph: CanvasGraph): CanvasGraph {
   return { ...graph, nodes: graph.nodes.map(node => node.kind === "entry" ? node : { ...node, x: 650, y: 725 + steps.indexOf(node) * 170 }) };
 }
 
-type LiveCanvasProps={templateGraph?:CanvasGraph; saveTemplateGraph?:(graph:CanvasGraph)=>Promise<boolean>;canvasId:string;canvasName:string;workspaceId?:string;onBack:()=>void;locale?:Locale;notify:(message:string)=>void;embedded?:boolean;wizard?:CanvasWizardConfig;saveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>;onSaved?:(graph:CanvasGraph,updatedAt:string)=>void;onGraphChange?:(graph:CanvasGraph,dirty:boolean)=>void;revision?:string|null;detailsExpanded?:boolean;onToggleDetails?:()=>void;onSave?:()=>void;onContinue?:()=>void;onBeforeTest?:()=>Promise<boolean>;metadataDirty?:boolean;changeBrief?:(value:CanvasWizardConfig['brief'])=>void;parentSaving?:boolean};
-export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,canvasName,workspaceId:requestedWorkspaceId,onBack,locale:localeValue="en",notify,embedded=false,wizard=defaultCanvasWizard,saveRef,onSaved,onGraphChange,revision,detailsExpanded=false,onToggleDetails,onSave,onContinue,onBeforeTest,metadataDirty=false,changeBrief,parentSaving=false}:LiveCanvasProps) {
+type LiveCanvasProps={initialGraph:CanvasGraph; initialRuns:CanvasRun[]; browserDraft:boolean; saveTemplateGraph?:(graph:CanvasGraph)=>Promise<boolean>;canvasId:string;canvasName:string;workspaceId?:string;onBack:()=>void;locale?:Locale;notify:(message:string)=>void;embedded?:boolean;wizard?:CanvasWizardConfig;saveRef?:React.MutableRefObject<(()=>Promise<boolean>)|null>;onSaved?:(graph:CanvasGraph,updatedAt:string)=>void;onGraphChange?:(graph:CanvasGraph,dirty:boolean)=>void;revision?:string|null;detailsExpanded?:boolean;onToggleDetails?:()=>void;onSave?:()=>void;onContinue?:()=>void;onBeforeTest?:()=>Promise<boolean>;metadataDirty?:boolean;changeBrief?:(value:CanvasWizardConfig['brief'])=>void;parentSaving?:boolean};
+export default function LiveCanvas({initialGraph,initialRuns,browserDraft,saveTemplateGraph,canvasId,canvasName,workspaceId:requestedWorkspaceId,onBack,locale:localeValue="en",notify,embedded=false,wizard=defaultCanvasWizard,saveRef,onSaved,onGraphChange,revision,detailsExpanded=false,onToggleDetails,onSave,onContinue,onBeforeTest,metadataDirty=false,changeBrief,parentSaving=false}:LiveCanvasProps) {
   const locale = normalizeLocale(localeValue);
   const [contentAnalyticsNode,setContentAnalyticsNode]=useState<string|null>(null);
-  const [history, setHistory] = useState<CanvasGraph[]>([{nodes:[],edges:[]}]);
+  // The wizard keys the builder by workspace and Canvas. Start from that
+  // revision once, so parent updates cannot replace unsaved editor history.
+  const [history, setHistory] = useState<CanvasGraph[]>(() => [arrangeLegacyGraph(initialGraph)]);
   const [cursor, setCursor] = useState(0);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(revision ?? null);
   // Wizard metadata and the graph share one persisted revision. A metadata save
   // must advance the builder's optimistic lock without resetting unsaved nodes.
   const workspaceId=requestedWorkspaceId||new URLSearchParams(typeof window==='undefined'?'':window.location.search).get('workspace')||new URLSearchParams(typeof window==='undefined'?'':window.location.search).get('workspaceId')||'local';
   useEffect(() => { if(revision) setUpdatedAt(revision); }, [revision]);
-  const [savedGraph, setSavedGraph] = useState(() => JSON.stringify({nodes:[],edges:[]}));
+  const [savedGraph, setSavedGraph] = useState(() => JSON.stringify(history[0]));
   const [priorityOpen, setPriorityOpen] = useState(false);
-  const [selected, setSelected] = useState("email");
+  const [selected, setSelected] = useState(history[0].nodes[0]?.id ?? "");
   const [zoom, setZoom] = useState(1);
   const [simple,setSimple]=useState(false);
   const [linkFrom, setLinkFrom] = useState<string | null>(null);
@@ -99,13 +101,12 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
   const editorRef = useRef<HTMLElement | null>(null);
   const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const suppressClick = useRef(false);
-  const [runs, setRuns] = useState<CanvasRun[]>([]);
+  const [runs, setRuns] = useState<CanvasRun[]>(initialRuns);
   const [subscriptionGroups, setSubscriptionGroups] = useState<Array<{ id: string; name: string; channel: string }>>([]);
-  const [runId, setRunId] = useState<string | null>(null);
-  const [traceUser, setTraceUser] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(initialRuns[0]?.id ?? null);
+  const [traceUser, setTraceUser] = useState<string | null>(initialRuns[0]?.traces?.[0]?.userId ?? null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
-  const [browserDraft, setBrowserDraft] = useState(false);
   const [adding, setAdding] = useState(false);
   const [pendingKind,setPendingKind]=useState<CanvasNodeKind|null>(null);
   const [placement,setPlacement]=useState({x:650,y:725});
@@ -119,12 +120,12 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
   const [stepMenuId,setStepMenuId]=useState<string|null>(null);
   const linkRouteIndex=useRef<number|undefined>(undefined);
   const [versionsOpen,setVersionsOpen]=useState(false),[versions,setVersions]=useState<Array<{id:string;savedAt:string}>>([]);
-  const [loaded,setLoaded]=useState(false),[activeVariantId,setActiveVariantId]=useState<string|null>(null);
+  const [activeVariantId,setActiveVariantId]=useState<string|null>(null);
   const graph = history[cursor];
   const hasUnsavedChanges = fingerprint(graph) !== savedFingerprint(savedGraph);
   const variants=graph.variants??[],activeVariant=variants.find(variant=>variant.id===activeVariantId)??variants[0],entryOnce=wizard.entry.type==='scheduled'&&(wizard.entry.timing==='immediate'||wizard.entry.frequency==='Once');
   const router = useRouter();
-  useEffect(()=>{if(loaded)onGraphChange?.(graph,hasUnsavedChanges);},[graph,hasUnsavedChanges,loaded,onGraphChange]);
+  useEffect(()=>{onGraphChange?.(graph,hasUnsavedChanges);},[graph,hasUnsavedChanges,onGraphChange]);
 
   useEffect(() => {
     if (!hasUnsavedChanges&&!metadataDirty) return;
@@ -134,42 +135,6 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
     return () => { window.removeEventListener("beforeunload", warn); unregister(); };
   }, [hasUnsavedChanges,metadataDirty]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoaded(false);setError('');setBrowserDraft(false);setActiveVariantId(null);
-    if (templateGraph) {
-      const arranged = arrangeLegacyGraph(templateGraph);
-      setBrowserDraft(true);
-      setHistory([arranged]); setCursor(0); setSavedGraph(JSON.stringify(arranged));
-      setSelected(arranged.nodes[0]?.id ?? ""); setLoaded(true);
-      return () => controller.abort();
-    }
-    const local = browserCanvasMode ? getBrowserCanvas(canvasId,workspaceId) : null;
-    if (local) {
-      setBrowserDraft(true);
-      const arranged = arrangeLegacyGraph(local.graph);
-      setHistory([arranged]); setCursor(0); setSavedGraph(JSON.stringify(arranged)); setAdding(false);
-      setSelected(local.graph.nodes[0]?.id ?? ""); setUpdatedAt(local.canvas.updatedAt);
-      setLoaded(true);
-      return () => controller.abort();
-    }
-    void fetch(`/api/canvases/${encodeURIComponent(canvasId)}?workspaceId=${encodeURIComponent(workspaceId)}`, { signal: controller.signal }).then(response => { if (!response.ok) throw new Error("Canvas not found."); return response.json(); }).then(result => {
-      if (controller.signal.aborted) return;
-      if(!isCanvasGraph(result.graph))throw Error('The saved Canvas graph is invalid.');
-      if (isCanvasGraph(result.graph)) {
-        const arranged = arrangeLegacyGraph(result.graph);
-        setHistory([arranged]); setCursor(0);
-        setSavedGraph(JSON.stringify(arranged)); setAdding(false);
-        setSelected(result.graph.nodes[0]?.id ?? "");
-      }
-      setUpdatedAt(result.updatedAt ?? null);
-      setRuns(Array.isArray(result.runs) ? result.runs : []);
-      setRunId(result.runs?.[0]?.id ?? null);
-      setTraceUser(result.runs?.[0]?.traces?.[0]?.userId ?? null);
-      setLoaded(true);
-    }).catch(() => { if (!controller.signal.aborted) setError("Could not load the saved Canvas draft."); });
-    return () => controller.abort();
-  }, [canvasId,workspaceId,templateGraph]);
   useEffect(() => {
     const controller = new AbortController();
     void fetch(`/api/subscription-groups?status=Active&workspaceId=${encodeURIComponent(workspaceId)}`, { signal: controller.signal }).then(response => response.json()).then(result => setSubscriptionGroups(result.data ?? [])).catch(() => {});
@@ -272,7 +237,6 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
   };
 
   const save = async (graphToSave: CanvasGraph = graph) => {
-    if(!loaded){setError('Wait for the saved Canvas to load.');return false;}
     if (saveTemplateGraph) {
       if (!await saveTemplateGraph(graphToSave)) return false;
       setSavedGraph(JSON.stringify(graphToSave));
@@ -410,14 +374,14 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
 
   useEffect(()=>{const sync=()=>setExpanded(Boolean(document.fullscreenElement));document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync);},[]);
   const fullscreen=()=>{if(document.fullscreenElement){void document.exitFullscreen().catch(()=>setExpanded(false));setExpanded(false);}else if(editorRef.current?.requestFullscreen){void editorRef.current.requestFullscreen().then(()=>setExpanded(true)).catch(()=>setExpanded(value=>!value));}else setExpanded(value=>!value);};
-  return <section data-details={detailsExpanded} data-simple={simple} ref={editorRef} className={`${styles.editor} ${embedded ? styles.embedded : ""} ${expanded ? styles.expanded : ""}`} aria-label="Canvas flow builder" aria-busy={!loaded||working}>
+  return <section data-details={detailsExpanded} data-simple={simple} ref={editorRef} className={`${styles.editor} ${embedded ? styles.embedded : ""} ${expanded ? styles.expanded : ""}`} aria-label="Canvas flow builder" aria-busy={working}>
     <div className={styles.toolbar}>
       <div><strong>{embedded ? "Build Canvas" : canvasName}</strong><span>Drag, drop, and connect components to build your user journey.</span></div>
       <div className={styles.toolbarActions}>
         {!embedded && <button onClick={onBack}>All Canvases</button>}
         <button disabled={cursor === 0 || working} onClick={() => setCursor(cursor - 1)}>Undo</button>
         <button disabled={cursor === history.length - 1 || working} onClick={() => setCursor(cursor + 1)}>Redo</button>
-        <button disabled={working||!loaded||!hasUnsavedChanges} onClick={() => void save()}>{working ? "Saving…" : "Save Draft"}</button>
+        <button disabled={working||!hasUnsavedChanges} onClick={() => void save()}>{working ? "Saving…" : "Save Draft"}</button>
         {!embedded && <button disabled={browserDraft || working} onClick={() => void launch()}>Launch Canvas</button>}
       </div>
     </div>
@@ -425,14 +389,14 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
     <div className={styles.surface}>
       {componentsOpen ? <aside className={styles.components} aria-label="Components">
         <div className={styles.componentsHead}><div><strong>Components</strong><p>Select components to build your user journey.</p></div><button aria-label="Collapse components" onClick={() => setComponentsOpen(false)}><ChevronLeft size={21}/></button></div>
-        <div className={styles.componentScroll}>{componentGroups.map(group => <div className={styles.group} key={group.title}><h3>{group.title}</h3>{group.items.map(item => { const Icon = item.icon; return <button className={styles.component} key={item.kind} onPointerDown={event => { if (event.button !== 0) return; componentDragRef.current = { kind: item.kind, startX: event.clientX, startY: event.clientY }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerUp={componentPointerUp} onPointerCancel={() => { componentDragRef.current = null; }} disabled={!loaded||working} onClick={() => { if (suppressComponentClick.current) { suppressComponentClick.current = false; return; } setPendingKind(item.kind);setAdding(true); }}><span className={`${styles.componentIcon} ${styles[item.tone]}`}><Icon size={19}/></span><span>{item.label}</span></button>; })}</div>)}</div>
+        <div className={styles.componentScroll}>{componentGroups.map(group => <div className={styles.group} key={group.title}><h3>{group.title}</h3>{group.items.map(item => { const Icon = item.icon; return <button className={styles.component} key={item.kind} onPointerDown={event => { if (event.button !== 0) return; componentDragRef.current = { kind: item.kind, startX: event.clientX, startY: event.clientY }; event.currentTarget.setPointerCapture(event.pointerId); }} onPointerUp={componentPointerUp} onPointerCancel={() => { componentDragRef.current = null; }} disabled={working} onClick={() => { if (suppressComponentClick.current) { suppressComponentClick.current = false; return; } setPendingKind(item.kind);setAdding(true); }}><span className={`${styles.componentIcon} ${styles[item.tone]}`}><Icon size={19}/></span><span>{item.label}</span></button>; })}</div>)}</div>
         <button className={styles.cleanUp} onClick={cleanUp}><WandSparkles size={21}/> Clean Up Canvas</button>
       </aside> : <button className={styles.openComponents} onClick={() => setComponentsOpen(true)}>Components <ChevronDown size={16}/></button>}
       <div className={styles.stage}>
         <button className={styles.versionTrigger} disabled={browserDraft} onClick={()=>setVersionsOpen(!versionsOpen)} aria-expanded={versionsOpen}>Version history</button>{versionsOpen&&<div className={styles.versionsPanel}><strong>Saved Canvas versions</strong>{versions.length?versions.map(version=><div key={version.id}><time>{new Date(version.savedAt).toLocaleString()}</time><button disabled={working} onClick={()=>void restoreVersion(version.id)}>Restore</button></div>):<p>No earlier graph versions.</p>}</div>}
         <div className={styles.stageTools}>{variants.length>0&&<label style={{fontSize:12,marginRight:12}}>Variant <select aria-label="Canvas variant" value={activeVariant?.id??''} disabled={working||Boolean(messageEditorId||stepEditorId)} onChange={event=>selectVariant(event.target.value)}>{variants.map(variant=><option key={variant.id} value={variant.id}>{variant.name} ({variant.weight}%)</option>)}</select></label>}<button onClick={embedded&&onToggleDetails?onToggleDetails:()=>setExpanded(value=>!value)}>{embedded?(detailsExpanded?"Collapse":"Expand"):expanded?"Collapse":"Expand"} <ChevronDown size={17}/></button></div>
         {!embedded&&<div className={styles.zoom}><button aria-label="Zoom out" onClick={() => setZoom(value => Math.max(.6, Math.round((value - .1) * 10) / 10))}>−</button><span>{Math.round(zoom * 100)}%</span><button aria-label="Zoom in" onClick={() => setZoom(value => Math.min(1.5, Math.round((value + .1) * 10) / 10))}>+</button></div>}
-        <div className={styles.stageScroll} ref={stageScrollRef}><div className={`${styles.world} ${pendingKind?styles.placing:''}`} style={{ height: worldHeight, transform: `scale(${zoom})`,pointerEvents:!loaded||working?'none':undefined }} onPointerMove={event=>{if(!pendingKind)return;const rect=event.currentTarget.getBoundingClientRect();setPlacement({x:Math.max(20,Math.round(((event.clientX-rect.left)/zoom-650)/240)*240+650),y:Math.max(725,Math.round(((event.clientY-rect.top)/zoom-725)/170)*170+725)});}} onClick={event=>{if(pendingKind&&event.target===event.currentTarget){const rect=event.currentTarget.getBoundingClientRect();add(pendingKind,{x:Math.max(20,Math.round(((event.clientX-rect.left)/zoom-650)/240)*240+650),y:Math.max(725,Math.round(((event.clientY-rect.top)/zoom-725)/170)*170+725)});}}}>
+        <div className={styles.stageScroll} ref={stageScrollRef}><div className={`${styles.world} ${pendingKind?styles.placing:''}`} style={{ height: worldHeight, transform: `scale(${zoom})`,pointerEvents:working?'none':undefined }} onPointerMove={event=>{if(!pendingKind)return;const rect=event.currentTarget.getBoundingClientRect();setPlacement({x:Math.max(20,Math.round(((event.clientX-rect.left)/zoom-650)/240)*240+650),y:Math.max(725,Math.round(((event.clientY-rect.top)/zoom-725)/170)*170+725)});}} onClick={event=>{if(pendingKind&&event.target===event.currentTarget){const rect=event.currentTarget.getBoundingClientRect();add(pendingKind,{x:Math.max(20,Math.round(((event.clientX-rect.left)/zoom-650)/240)*240+650),y:Math.max(725,Math.round(((event.clientY-rect.top)/zoom-725)/170)*170+725)});}}}>
           {pendingKind&&<div className={styles.placementPreview} style={{left:placement.x,top:placement.y}}>{componentByKind.get(pendingKind)?.label}</div>}
           <div className={`${styles.entryCard} ${entryOpen ? "" : styles.entryCollapsed}`}>
             <button className={styles.entryHeader} onClick={() => setEntryOpen(value => !value)}>Entry Rules {entryOpen ? <ChevronUp size={20}/> : <ChevronDown size={20}/>}</button>
@@ -444,7 +408,7 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
             </div>}
           </div>
           <div className={styles.entryConnector} style={{ top: entryOpen ? 434 : 106 }}/>
-          <button className={styles.addVariant} style={{ top: entryOpen ? 477 : 150 }} disabled={adding||working||!loaded} onClick={addVariant}><Plus size={22}/> Add Variant</button>
+          <button className={styles.addVariant} style={{ top: entryOpen ? 477 : 150 }} disabled={adding||working} onClick={addVariant}><Plus size={22}/> Add Variant</button>
           <div className={styles.variantRail} style={{ top: entryOpen ? 574 : 246 }}>
             {!variants.length&&<div className={styles.variantWrap}><div className={styles.variant}><strong>Default path</strong></div></div>}{variants.map(variant => <div className={styles.variantWrap} key={variant.id}><div className={styles.variant}><span className={styles.variantWeight}>{variant.weight}%</span><button style={{border:0,background:'transparent',fontWeight:600,textDecoration:activeVariant?.id===variant.id?'underline':undefined}} aria-pressed={activeVariant?.id===variant.id} onClick={()=>selectVariant(variant.id)}>{variant.name}</button><button aria-label={`Settings for ${variant.name}`} onClick={() => setVariantMenu(current => current === variant.id ? null : variant.id)}><Settings2 size={21}/></button></div>
               {variantMenu === variant.id && <div className={styles.variantMenu}><label>Variant name<input value={variant.name} onChange={event => changeVariant(variant.id, { name: event.target.value })}/></label><label>Distribution %<input type="number" min="0" max="100" value={variant.weight} onChange={event => changeVariant(variant.id, { weight: Math.min(100, Math.max(0, Number(event.target.value))) })}/></label><label>Entry step<select aria-label={`Entry step for ${variant.name}`} value={variantRoot(graph,variant.id)??''} onChange={event=>{if(event.target.value)commit(connectCanvasVariantRoot(graph,variant.id,event.target.value));}}><option value="">Connect an entry step…</option>{graph.nodes.filter(node=>node.kind!=='entry'&&(!node.config?.variantId||node.config.variantId===variant.id)).map(node=><option key={node.id} value={node.id}>{node.label}</option>)}</select></label>{variant.weight>0&&!variantRoot(graph,variant.id)&&<p role="status">Connect an entry step before activating this variant.</p>}<button onClick={()=>{selectVariant(variant.id);setLinkFrom(graph.nodes.find(node=>node.kind==='entry')?.id??null);setAdding(true);}}>Add entry step</button><button disabled={variants.length === 1} onClick={() => removeVariant(variant.id)}>Delete variant</button></div>}
@@ -500,7 +464,7 @@ export default function LiveCanvas({templateGraph,saveTemplateGraph,canvasId,can
     </Modal>}
     {stepEditorNode?.kind==='optimizer'?<CanvasChannelEditor key={stepEditorNode.id} node={stepEditorNode} canvasId={canvasId} locale={locale} workspaceId={workspaceId} quietEnabled={wizard.send.quietEnabled} connected={graph.edges.some(([,to])=>to===stepEditorNode.id)} onDone={(config,label)=>{finishStep(stepEditorNode,label,config);setStepEditorId(null);}} onChannel={()=>{}}/>:stepEditorNode&&<CanvasStepEditor key={stepEditorNode.id} node={stepEditorNode} graph={graph} workspaceId={workspaceId} canvasId={canvasId} entryOnce={entryOnce} conversionEvents={wizard.conversionEvents} connected={graph.edges.some(([,to])=>to===stepEditorNode.id)} onDone={(label,config)=>{finishStep(stepEditorNode,label,config);setStepEditorId(null);}}/>}
     {messageEditorNode&&<CanvasMessageStepEditor key={messageEditorNode.id} node={messageEditorNode} canvasId={canvasId} locale={locale} workspaceId={workspaceId} quietEnabled={wizard.send.quietEnabled} groups={subscriptionGroups} testAvailable={!browserDraft} connected={graph.edges.some(([,to])=>to===messageEditorNode.id)} onDone={(config,label)=>{finishStep(messageEditorNode,label,config);setMessageEditorId(null);}}/>}
-    {embedded&&!adding&&<CanvasBuildToolbar onSelectStep={id=>setSelected(id)} graph={graph} wizard={wizard} workspaceId={workspaceId} canvasId={browserDraft?undefined:canvasId} dirty={hasUnsavedChanges||metadataDirty} onBeforeTest={onBeforeTest??(()=>save())} busy={!loaded||working||parentSaving} zoom={zoom} onZoom={setZoom} simple={simple} onSimple={setSimple} fullscreen={expanded} onFullscreen={fullscreen} onSave={onSave??(()=>void save())} onContinue={onContinue??(()=>{})} changeBrief={changeBrief??(()=>{})}/>}
+    {embedded&&!adding&&<CanvasBuildToolbar onSelectStep={id=>setSelected(id)} graph={graph} wizard={wizard} workspaceId={workspaceId} canvasId={browserDraft?undefined:canvasId} dirty={hasUnsavedChanges||metadataDirty} onBeforeTest={onBeforeTest??(()=>save())} busy={working||parentSaving} zoom={zoom} onZoom={setZoom} simple={simple} onSimple={setSimple} fullscreen={expanded} onFullscreen={fullscreen} onSave={onSave??(()=>void save())} onContinue={onContinue??(()=>{})} changeBrief={changeBrief??(()=>{})}/>}
     {adding && <div className={styles.addBar}><button onClick={() => { setAdding(false);setPendingKind(null); setLinkFrom(null);linkRouteIndex.current=undefined; }}>Cancel Add Step</button><span>or Press <kbd>Esc</kbd></span></div>}
   </section>;
 }

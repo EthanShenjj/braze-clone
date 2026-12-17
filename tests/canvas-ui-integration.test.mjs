@@ -8,6 +8,29 @@ const {defaultCanvasWizard}=loadComponent('lib/canvas-wizard-model.ts');
 const node=(id,kind,config={})=>({id,kind,label:id,x:0,y:0,config});
 const graph={nodes:[node('entry','entry'),node('a','message',{channel:'email',message:'A'}),node('b','message',{channel:'email',message:'B'})],edges:[['entry','a']]};
 const document=()=>({name:'Canvas',description:'',tags:[],wizard:structuredClone(defaultCanvasWizard)});
+test('Canvas detail requests use the selected workspace and distinguish missing, denied and unavailable drafts',async()=>{
+  const old=globalThis.fetch,signal=new AbortController().signal;
+  const load=()=>wizardUI.loadCanvasDraft('c','team one',signal);
+  try {
+    const calls=[];
+    globalThis.fetch=async(url,options)=>{
+      calls.push({url,options});
+      return Response.json({canvas:{id:'c',workspaceId:'team one'},graph,updatedAt:'v1'});
+    };
+    assert.deepEqual((await load()).graph,graph);
+    assert.deepEqual(calls,[{url:'/api/canvases/c?workspaceId=team%20one',options:{signal,cache:'no-store'}}]);
+    for(const [status,message] of [[401,/Sign in/],[403,/permission/],[404,/not found in this workspace/],[503,/HTTP 503/]]){
+      globalThis.fetch=async()=>new Response('non-JSON error',{status});
+      await assert.rejects(load(),message);
+    }
+    for(const canvas of [{id:'other',workspaceId:'team one'},{id:'c',workspaceId:'foreign'}]){
+      globalThis.fetch=async()=>Response.json({canvas,graph});
+      await assert.rejects(load(),/does not match/);
+    }
+    globalThis.fetch=async()=>{throw new TypeError('Failed to fetch');};
+    await assert.rejects(load(),/connection/);
+  } finally { globalThis.fetch=old; }
+});
 test('clean metadata and graphs do not issue save requests or change their revision',async()=>{
  const old=globalThis.fetch;globalThis.fetch=async()=>{throw Error('A clean Canvas must not issue a save request');};
  try{const current=document(),details=await wizardUI.persistCanvasWizardDetails({canvasId:'c',workspaceId:'w',current,baseline:JSON.stringify(current),updatedAt:'revision'});assert.equal(details.changed,false);assert.equal(details.record,null);

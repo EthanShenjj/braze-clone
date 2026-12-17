@@ -1,7 +1,7 @@
 import { tagNames, editResourceTags, type BulkTagMode } from "./tag-model.ts";
 import type { CanvasRecord } from "./braze-store";
-import { initialCanvasGraph, type CanvasGraph } from "./canvas-model.ts";
-import { defaultCanvasWizard } from "./canvas-wizard-model.ts";
+import { initialCanvasGraph, isCanvasGraph, type CanvasGraph } from "./canvas-model.ts";
+import { defaultCanvasWizard, normalizeCanvasWizard } from "./canvas-wizard-model.ts";
 
 type BrowserCanvas = { canvas: CanvasRecord; graph: CanvasGraph };
 const key = "braze-canvas-browser-drafts-v1";
@@ -9,11 +9,13 @@ const key = "braze-canvas-browser-drafts-v1";
 export const browserCanvasMode = process.env.NEXT_PUBLIC_CANVAS_BROWSER_STORAGE === "true";
 
 function read(): BrowserCanvas[] {
-  const value = localStorage.getItem(key);
-  if (!value) return [];
-  const parsed: unknown = JSON.parse(value);
-  if (!Array.isArray(parsed)) throw new Error("Browser Canvas drafts could not be read.");
-  return parsed as BrowserCanvas[];
+  try {
+    const value = localStorage.getItem(key);
+    if (value === null) return [];
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.every(item => typeof item?.canvas?.id === "string")) return parsed;
+  } catch { /* Keep unreadable drafts intact. */ }
+  throw new Error("Browser Canvas drafts could not be read. Check this site's storage settings.");
 }
 
 function write(items: BrowserCanvas[]) {
@@ -89,14 +91,29 @@ export function tagBrowserCanvases(ids: string[], tags: string[], workspaceId = 
   return items.filter(item => uniqueIds.includes(item.canvas.id)).map(item => item.canvas);
 }
 
-export function saveBrowserGraph(id: string, graph: CanvasGraph) {
+export function saveBrowserGraph(id: string, graph: CanvasGraph, workspaceId = "local") {
   const items = read();
-  const item = items.find(entry => entry.canvas.id === id);
+  const item = items.find(entry => entry.canvas.id === id && workspaceOf(entry.canvas) === workspaceId);
   if (!item) throw new Error("Canvas not found in this browser.");
   item.graph = graph;
   item.canvas.updatedAt = new Date().toISOString();
   write(items);
   return item.canvas.updatedAt;
+}
+
+export function createBrowserCanvasFromTemplate(
+  template: { status: string; description: string; data: Record<string, unknown> },
+  name: string, workspaceId: string,
+) {
+  const { graph, wizard, tags } = template.data;
+  if (template.status === "Archived" || (template.data.workspaceId ?? "local") !== workspaceId)
+    throw new Error("Template not found in this workspace.");
+  if (!isCanvasGraph(graph)) throw new Error("The template graph is invalid.");
+  return createBrowserCanvas({
+    name, workspaceId, description: template.description, graph,
+    wizard: normalizeCanvasWizard(wizard),
+    tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === "string") : [],
+  });
 }
 
 export function duplicateBrowserCanvas(id: string, workspaceId?: string) {
